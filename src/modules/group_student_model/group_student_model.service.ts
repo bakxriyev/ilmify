@@ -308,4 +308,12 @@ export class GroupStudentService {
       recentJoins,
     };
   }
+
+  async bulkUpdateJoinDate(groupId: number, joined_date: string): Promise<{ updated: number }> {
+    const [updated] = await this.groupStudentModel.update(
+      { joined_date },
+      { where: { group_id: groupId, left_date: null } },
+    );
+    return { updated };
+  }
 }

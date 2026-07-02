@@ -471,6 +471,14 @@ export class StudentService {
     return { message: 'Parol muvaffaqiyatli yangilandi' };
   }
 
+  // ================= BULK UPDATE PASSWORD =================
+  async bulkUpdatePassword(password: string, center_id?: number) {
+    const where: any = {};
+    if (center_id) where.center_id = center_id;
+    await this.studentModel.update({ password }, { where });
+    return { message: "Barcha studentlar paroli o'zgartirildi" };
+  }
+
   // ================= DELETE (hard delete) =================
   async remove(id: number) {
     const student = await this.studentModel.findByPk(id);

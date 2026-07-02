@@ -130,4 +130,14 @@ bulkAddStudents(
   ) {
     return this.groupStudentService.bulkRemoveStudentsFromGroup(groupId, body.studentIds);
   }
+
+  @Patch('group/:groupId/bulk-join-date')
+  @ApiOperation({ summary: "Guruhdagi barcha faol studentlarning qo'shilgan sanasini ommaviy o'zgartirish" })
+  @ApiResponse({ status: 200, description: "Sanalar yangilandi" })
+  bulkUpdateJoinDate(
+    @Param('groupId', ParseIntPipe) groupId: number,
+    @Body() body: { joined_date: string },
+  ) {
+    return this.groupStudentService.bulkUpdateJoinDate(groupId, body.joined_date);
+  }
 }

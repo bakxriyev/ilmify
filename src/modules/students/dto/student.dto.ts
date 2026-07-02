@@ -132,6 +132,12 @@ export class UpdateStudentPasswordDto {
   new_password: string;
 }
 
+export class BulkPasswordDto {
+  @ApiProperty()
+  @IsString()
+  password: string;
+}
+
 export class StudentQueryDto {
   @ApiPropertyOptional()
   page?: string;

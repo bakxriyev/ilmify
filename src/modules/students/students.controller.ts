@@ -32,6 +32,7 @@ import {
   StudentResponseDto,
   BulkCreateStudentDto,
   MergeStudentsDto,
+  BulkPasswordDto,
 } from './dto/student.dto';
 import { multerOptions } from '../../config/multer.config'
 
@@ -236,5 +237,12 @@ async findAll(@Query() query: StudentQueryDto, @Req() req?: any) {
   @ApiOperation({ summary: "Ikki studentni birlashtirish" })
   async mergeStudents(@Body() dto: MergeStudentsDto) {
     return await this.studentService.mergeStudents(dto);
+  }
+
+  @Patch('password/bulk')
+  @ApiOperation({ summary: "Barcha studentlar parolini ommaviy o'zgartirish (center_id bo'yicha)" })
+  @ApiResponse({ status: HttpStatus.OK, description: "Parollar o'zgartirildi" })
+  async bulkUpdatePassword(@Body() dto: BulkPasswordDto, @Req() req?: any) {
+    return await this.studentService.bulkUpdatePassword(dto.password, req?.center_id);
   }
 }

@@ -8,10 +8,12 @@ import { ParentModel } from '../parents/entities/parent.entity';
 import { ParentStudentModel } from '../parents/entities/parent-student.entity';
 import { EducationCenterModel } from '../education-centers/entities/education-center.entity';
 import { TariffModel } from '../tariffs/entities/tariff.entity';
+import { PaymentModel } from '../payments/entities/payment.entity';
+import { UserDeviceModel } from '../user_device/entities/user_device.entity';
 
 @Module({
   imports: [
-    SequelizeModule.forFeature([StudentModel, ParentModel, ParentStudentModel, EducationCenterModel, TariffModel]),
+    SequelizeModule.forFeature([StudentModel, ParentModel, ParentStudentModel, EducationCenterModel, TariffModel, PaymentModel, UserDeviceModel]),
     JwtModule.register({
       secret: process.env.JWT_SECRET || 'secret123',
       signOptions: { expiresIn: '1d' },

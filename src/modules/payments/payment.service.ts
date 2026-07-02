@@ -3,6 +3,7 @@ import { InjectModel, InjectConnection } from '@nestjs/sequelize';
 import { Op, Sequelize, WhereOptions } from 'sequelize';
 import { QueryTypes } from 'sequelize';
 import { PaymentModel, PaymentStatus } from './entities/payment.entity';
+import { ReceiptModel } from '../receipt/entities/receipt.entity';
 import { StudentModel } from '../students/model/student.entity';
 import { GroupModel } from '../groups/model/group.entity';
 import { GroupStudentModel } from '../group_student_model';
@@ -30,6 +31,7 @@ export class PaymentService {
     @InjectModel(GroupModel) private groupModel: typeof GroupModel,
     @InjectModel(GroupStudentModel) private groupStudentModel: typeof GroupStudentModel,
     @InjectModel(GroupLessonModel) private groupLessonModel: typeof GroupLessonModel,
+    @InjectModel(ReceiptModel) private receiptModel: typeof ReceiptModel,
     @InjectModel(ParentStudentModel) private parentStudentModel: typeof ParentStudentModel,
     @InjectModel(ParentModel) private parentModel: typeof ParentModel,
     @InjectModel(TelegramChatModel) private telegramChatModel: typeof TelegramChatModel,
@@ -636,6 +638,32 @@ export class PaymentService {
     }
 
     await payment.update(dto);
+
+    // Agar receipt bo'lsa, uning ham summasini yangilash
+    if (dto.amount !== undefined || dto.status !== undefined) {
+      try {
+        const receipts = await this.receiptModel.findAll({
+          where: { payment_id: id },
+        });
+        for (const receipt of receipts) {
+          const updateData: any = {};
+          if (dto.amount !== undefined) {
+            updateData.amount = dto.amount;
+            updateData.total = dto.amount - Number(receipt.discount) + Number(receipt.penalty);
+          }
+          if (dto.status !== undefined) {
+            if (dto.status === PaymentStatus.UNPAID) {
+              updateData.status = 'pending';
+            }
+          }
+          if (Object.keys(updateData).length > 0) {
+            await receipt.update(updateData);
+          }
+        }
+      } catch (err) {
+        this.logger.error(`Failed to update receipt for payment ${id}: ${(err as any).message}`);
+      }
+    }
     
     const adminName = user?.full_name || user?.name || 'Unknown';
     const adminId = user?.id || user?.sub || 0;
@@ -711,6 +739,13 @@ export class PaymentService {
       }
     }
 
+    // Avval receiptlarni o'chirish (FK constraint uchun)
+    try {
+      await this.receiptModel.destroy({ where: { payment_id: id } });
+    } catch (err) {
+      this.logger.error(`Failed to delete receipts for payment ${id}: ${(err as any).message}`);
+    }
+
     await payment.destroy();
 
     this.auditService.log({
@@ -737,17 +772,28 @@ export class PaymentService {
   }
 
   async removeAllByCenter(center_id: number) {
-    const deleteCount = await this.paymentModel.destroy({
+    const payments = await this.paymentModel.findAll({
       where: {
         [Op.or]: [
           { center_id },
           { center_id: null },
         ],
       },
+      attributes: ['id'],
     });
-    this.cacheService.del(`cache:${center_id}:/payments`);
-    this.cacheService.del(`cache:global:/payments`);
-    return { message: `${deleteCount} ta to'lov o'chirildi`, deleted_count: deleteCount };
+    const paymentIds = payments.map(p => p.id);
+
+    if (paymentIds.length > 0) {
+      await this.receiptModel.destroy({ where: { payment_id: paymentIds } });
+      const deleteCount = await this.paymentModel.destroy({
+        where: { id: paymentIds },
+      });
+      this.cacheService.del(`cache:${center_id}:/payments`);
+      this.cacheService.del(`cache:global:/payments`);
+      return { message: `${deleteCount} ta to'lov o'chirildi`, deleted_count: deleteCount };
+    }
+
+    return { message: 'To\'lov topilmadi', deleted_count: 0 };
   }
 
   async getStats(center_id?: number) {

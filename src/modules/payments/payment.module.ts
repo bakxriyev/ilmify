@@ -4,6 +4,7 @@ import { PaymentController } from './payment.controller';
 import { PaymentService } from './payment.service';
 import { PaymentCronService } from './payment-cron.service';
 import { PaymentModel } from './entities/payment.entity';
+import { ReceiptModel } from '../receipt/entities/receipt.entity';
 import { StudentModel } from '../students/model/student.entity';
 import { GroupModel } from '../groups/model/group.entity';
 import { GroupStudentModel } from '../group_student_model';
@@ -16,7 +17,7 @@ import { TelegramChatModel } from '../telegram-bot/entities/telegram-chat.entity
 
 @Module({
   imports: [
-    SequelizeModule.forFeature([PaymentModel, StudentModel, GroupModel, GroupStudentModel, GroupLessonModel, ParentStudentModel, ParentModel, EducationCenterModel, TelegramChatModel]),
+    SequelizeModule.forFeature([PaymentModel, ReceiptModel, StudentModel, GroupModel, GroupStudentModel, GroupLessonModel, ParentStudentModel, ParentModel, EducationCenterModel, TelegramChatModel]),
     NotificationModule,
   ],
   controllers: [PaymentController],

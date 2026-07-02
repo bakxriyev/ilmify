@@ -199,3 +199,11 @@ export class AssignToGroupDto {
   @ApiProperty({ type: [Number] })
   student_ids: number[];
 }
+
+export class MergeStudentsDto {
+  @ApiProperty({ description: 'Asosiy student ID (bu student saqlanadi)' })
+  main_student_id: number;
+
+  @ApiProperty({ description: 'Qo\'shiladigan student ID (bu student o\'chiriladi)' })
+  secondary_student_id: number;
+}

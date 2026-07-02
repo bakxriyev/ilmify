@@ -5,7 +5,7 @@ import {
   ConflictException,
   ForbiddenException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/sequelize';
+import { InjectModel, InjectConnection } from '@nestjs/sequelize';
 import { Sequelize } from 'sequelize-typescript';
 import { Op } from 'sequelize';
 import { StudentModel } from './model/student.entity';
@@ -25,6 +25,9 @@ import { ParentModel } from '../parents/entities/parent.entity';
 import { ParentStudentModel } from '../parents/entities/parent-student.entity';
 import { EducationCenterModel } from '../education-centers/entities/education-center.entity';
 import { TariffModel } from '../tariffs/entities/tariff.entity';
+import { PaymentModel } from '../payments/entities/payment.entity';
+import { ReceiptModel } from '../receipt/entities/receipt.entity';
+import { UserDeviceModel } from '../user_device/entities/user_device.entity';
 import {
   CreateStudentDto,
   UpdateStudentDto,
@@ -32,6 +35,7 @@ import {
   StudentQueryDto,
   BulkCreateStudentDto,
   AssignToGroupDto,
+  MergeStudentsDto,
 } from './dto/student.dto';
 
 @Injectable()
@@ -51,6 +55,14 @@ export class StudentService {
 
     @InjectModel(TariffModel)
     private tariffModel: typeof TariffModel,
+
+    @InjectModel(PaymentModel)
+    private paymentModel: typeof PaymentModel,
+
+    @InjectModel(UserDeviceModel)
+    private userDeviceModel: typeof UserDeviceModel,
+
+    @InjectConnection() private sequelize: Sequelize,
   ) {}
 
   private async checkStudentLimit(center_id: number) {
@@ -211,26 +223,42 @@ export class StudentService {
 
     if (queryDto.search) {
       let search = queryDto.search.trim().replace(/\s+/g, ' ');
-      search = search.replace(/[''`´]/g, "'");
+      search = search.replace(/[''`´]/g, '');
 
-      const conditions: any[] = [
+      const conditions: any[] = [];
+
+      if (search.includes(' ')) {
+        const words = search.split(/\s+/).filter(Boolean);
+        if (words.length >= 2) {
+          conditions.push({
+            [Op.and]: words.map(word => ({
+              [Op.or]: [
+                { first_name: { [Op.iLike]: `%${word}%` } },
+                { last_name: { [Op.iLike]: `%${word}%` } },
+              ]
+            }))
+          });
+          conditions.push({
+            [Op.and]: [
+              { first_name: { [Op.iLike]: `%${words[0]}%` } },
+              { last_name: { [Op.iLike]: `%${words.slice(1).join(' ')}%` } },
+            ]
+          });
+          conditions.push({
+            [Op.and]: [
+              { last_name: { [Op.iLike]: `%${words[0]}%` } },
+              { first_name: { [Op.iLike]: `%${words.slice(1).join(' ')}%` } },
+            ]
+          });
+        }
+      }
+
+      conditions.push(
         { first_name: { [Op.iLike]: `%${search}%` } },
         { last_name: { [Op.iLike]: `%${search}%` } },
         { email: { [Op.iLike]: `%${search}%` } },
         { phone_number: { [Op.iLike]: `%${search}%` } },
-      ];
-
-      const words = search.split(/\s+/).filter(Boolean);
-      if (words.length >= 2) {
-        conditions.push({
-          [Op.and]: words.map(word => ({
-            [Op.or]: [
-              { first_name: { [Op.iLike]: `%${word}%` } },
-              { last_name: { [Op.iLike]: `%${word}%` } },
-            ]
-          }))
-        });
-      }
+      );
 
       whereClause[Op.or] = conditions;
     } else {
@@ -443,22 +471,37 @@ export class StudentService {
     return { message: 'Parol muvaffaqiyatli yangilandi' };
   }
 
-  // ================= DELETE (soft delete) =================
+  // ================= DELETE (hard delete) =================
   async remove(id: number) {
     const student = await this.studentModel.findByPk(id);
     if (!student) throw new NotFoundException('Student topilmadi');
 
-    const groupStudentIds = (await GroupStudentModel.findAll({
-      where: { student_id: id },
+    const studentId = student.id;
+
+    await GroupStudentModel.destroy({ where: { student_id: studentId } });
+    await AttendanceModel.destroy({ where: { student_id: studentId } });
+    await StudentAnswerModel.destroy({ where: { student_id: studentId } });
+    await ExerciseResultModel.destroy({ where: { student_id: studentId } });
+    await VocabResultModel.destroy({ where: { student_id: studentId } });
+    await UnitResultModel.destroy({ where: { student_id: studentId } });
+    const studentPayments = await PaymentModel.findAll({
+      where: { student_id: studentId },
       attributes: ['id'],
-    })).map(gs => gs.id);
-
-    if (groupStudentIds.length > 0) {
-      await GroupStudentModel.destroy({ where: { id: groupStudentIds } });
+    });
+    const paymentIds = studentPayments.map(p => p.id);
+    if (paymentIds.length > 0) {
+      await ReceiptModel.destroy({ where: { payment_id: paymentIds } });
     }
+    await PaymentModel.destroy({ where: { student_id: studentId } });
+    await ParentStudentModel.destroy({ where: { student_id: studentId } });
+    await UserDeviceModel.destroy({
+      where: { student_id: studentId, user_type: 'student' },
+    });
+    await StudentCoinsModel.destroy({ where: { student_id: studentId } });
 
-    await student.update({ isActive: false, group_id: null });
-    return { message: 'Student muvaffaqiyatli o\'chirildi', id };
+    await student.destroy();
+
+    return { message: 'Student va unga tegishli barcha ma\'lumotlar o\'chirildi', id };
   }
 
   // ================= ASSIGN TO GROUP =================
@@ -580,5 +623,280 @@ export class StudentService {
     );
 
     return { data: filteredStudents, total: filteredStudents.length };
+  }
+
+  // ================= GET SUSPICIOUS STUDENTS =================
+  async getSuspicious(center_id?: number) {
+    const whereClause: any = {};
+    if (center_id) whereClause.center_id = center_id;
+
+    const students = await this.studentModel.findAll({
+      where: whereClause,
+      attributes: ['id', 'first_name', 'last_name', 'phone_number', 'email', 'age', 'isActive', 'center_id'],
+      include: [
+        {
+          model: GroupStudentModel,
+          as: 'group_students',
+          required: false,
+          include: [{
+            model: GroupModel,
+            attributes: ['id', 'name'],
+            required: false,
+          }],
+        },
+        {
+          model: StudentCoinsModel,
+          as: 'coins',
+          attributes: ['coins', 'scores'],
+          required: false,
+        },
+      ],
+      order: [['first_name', 'ASC'], ['last_name', 'ASC']],
+    });
+
+    const groups: Array<{
+      type: string;
+      label: string;
+      students: typeof students;
+    }> = [];
+
+    const processed = new Set<number>();
+
+    const normalize = (str: string) => str?.trim().toLowerCase().replace(/[''`´]/g, '') || '';
+
+    for (let i = 0; i < students.length; i++) {
+      if (processed.has(students[i].id)) continue;
+
+      const a = students[i];
+      const aFirst = normalize(a.first_name);
+      const aLast = normalize(a.last_name);
+      const aPhone = a.phone_number?.replace(/\D/g, '') || '';
+
+      const sameNameDifferentPhone: typeof students = [];
+      const sameLastDifferentFirst: typeof students = [];
+      const similarFirstSameLast: typeof students = [];
+      const sameFullNameDifferentPhone: typeof students = [];
+
+      for (let j = i + 1; j < students.length; j++) {
+        if (processed.has(students[j].id)) continue;
+
+        const b = students[j];
+        const bFirst = normalize(b.first_name);
+        const bLast = normalize(b.last_name);
+        const bPhone = b.phone_number?.replace(/\D/g, '') || '';
+
+        if (aFirst === bFirst && aLast === bLast && aPhone && bPhone && aPhone !== bPhone) {
+          sameFullNameDifferentPhone.push(b);
+        } else if (aFirst === bFirst && aLast === bLast) {
+          if (!aPhone || !bPhone) {
+            sameFullNameDifferentPhone.push(b);
+          }
+        } else if (aFirst === bFirst) {
+          sameNameDifferentPhone.push(b);
+        } else if (aLast === bLast) {
+          sameLastDifferentFirst.push(b);
+        } else if (aFirst.startsWith(bFirst) || bFirst.startsWith(aFirst) ||
+                   aLast.startsWith(bLast) || bLast.startsWith(aLast)) {
+          similarFirstSameLast.push(b);
+        }
+      }
+
+      let groupStudents: typeof students;
+
+      if (sameFullNameDifferentPhone.length > 0) {
+        groupStudents = [a, ...sameFullNameDifferentPhone];
+        groupStudents.forEach(s => processed.add(s.id));
+        groups.push({
+          type: 'same_full_name',
+          label: `Bir xil ism va familiya (${a.first_name} ${a.last_name})`,
+          students: groupStudents,
+        });
+      } else if (sameNameDifferentPhone.length > 0) {
+        groupStudents = [a, ...sameNameDifferentPhone];
+        groupStudents.forEach(s => processed.add(s.id));
+        groups.push({
+          type: 'same_first_name',
+          label: `Bir xil ism (${a.first_name})`,
+          students: groupStudents,
+        });
+      } else if (sameLastDifferentFirst.length > 0) {
+        groupStudents = [a, ...sameLastDifferentFirst];
+        groupStudents.forEach(s => processed.add(s.id));
+        groups.push({
+          type: 'same_last_name',
+          label: `Bir xil familiya (${a.last_name})`,
+          students: groupStudents,
+        });
+      } else if (similarFirstSameLast.length > 0) {
+        const allWithSimilar = [a, ...similarFirstSameLast.filter(s => !processed.has(s.id))];
+        allWithSimilar.forEach(s => processed.add(s.id));
+        groups.push({
+          type: 'similar_name',
+          label: `O'xshash ism yoki familiya (${a.first_name} ${a.last_name})`,
+          students: allWithSimilar,
+        });
+      }
+    }
+
+    return {
+      total_suspicious: groups.reduce((sum, g) => sum + g.students.length, 0),
+      total_groups: groups.length,
+      groups,
+    };
+  }
+
+  // ================= MERGE STUDENTS =================
+  async mergeStudents(dto: MergeStudentsDto) {
+    const { main_student_id, secondary_student_id } = dto;
+
+    const mainStudent = await this.studentModel.findByPk(main_student_id);
+    if (!mainStudent) throw new NotFoundException('Asosiy student topilmadi');
+
+    const secondaryStudent = await this.studentModel.findByPk(secondary_student_id);
+    if (!secondaryStudent) throw new NotFoundException('Qo\'shiladigan student topilmadi');
+
+    await this.sequelize.transaction(async (transaction) => {
+      // 1. Guruh munosabatlarini ko'chirish
+      const secGroupStudents = await GroupStudentModel.findAll({
+        where: { student_id: secondary_student_id },
+        transaction,
+      });
+
+      for (const gs of secGroupStudents) {
+        const existing = await GroupStudentModel.findOne({
+          where: { group_id: gs.group_id, student_id: main_student_id },
+          transaction,
+        });
+        if (!existing) {
+          await GroupStudentModel.create({
+            group_id: gs.group_id,
+            student_id: main_student_id,
+            joined_date: gs.joined_date,
+            left_date: gs.left_date,
+            is_trial: gs.is_trial,
+          }, { transaction });
+        } else if (!existing.left_date && gs.left_date) {
+          await existing.update({ left_date: gs.left_date }, { transaction });
+        }
+      }
+
+      // 2. Davomatlarni ko'chirish
+      const attendances = await AttendanceModel.findAll({
+        where: { student_id: secondary_student_id },
+        transaction,
+      });
+      for (const att of attendances) {
+        const existing = await AttendanceModel.findOne({
+          where: { student_id: main_student_id, lesson_id: att.lesson_id, date: att.date },
+          transaction,
+        });
+        if (!existing) {
+          await att.update({ student_id: main_student_id }, { transaction });
+        }
+      }
+
+      // 3. Student javoblarini ko'chirish
+      await StudentAnswerModel.update(
+        { student_id: main_student_id },
+        { where: { student_id: secondary_student_id }, transaction },
+      );
+
+      // 4. Exercise natijalarini ko'chirish
+      await ExerciseResultModel.update(
+        { student_id: main_student_id },
+        { where: { student_id: secondary_student_id }, transaction },
+      );
+
+      // 5. Vocabulary natijalarini ko'chirish
+      await VocabResultModel.update(
+        { student_id: main_student_id },
+        { where: { student_id: secondary_student_id }, transaction },
+      );
+
+      // 6. Unit natijalarini ko'chirish
+      await UnitResultModel.update(
+        { student_id: main_student_id },
+        { where: { student_id: secondary_student_id }, transaction },
+      );
+
+      // 7. To'lovlarni ko'chirish
+      const payments = await PaymentModel.findAll({
+        where: { student_id: secondary_student_id },
+        transaction,
+      });
+      for (const pay of payments) {
+        const existing = await PaymentModel.findOne({
+          where: { student_id: main_student_id, month: pay.month, year: pay.year, group_id: pay.group_id },
+          transaction,
+        });
+        if (!existing) {
+          await pay.update({ student_id: main_student_id }, { transaction });
+        }
+      }
+
+      // 8. Ota-ona munosabatlarini ko'chirish
+      const parentLinks = await ParentStudentModel.findAll({
+        where: { student_id: secondary_student_id },
+        transaction,
+      });
+      for (const pl of parentLinks) {
+        const existing = await ParentStudentModel.findOne({
+          where: { parent_id: pl.parent_id, student_id: main_student_id },
+          transaction,
+        });
+        if (!existing) {
+          await pl.update({ student_id: main_student_id }, { transaction });
+        }
+      }
+
+      // 9. Student coinlarini ko'chirish
+      const secCoins = await StudentCoinsModel.findOne({
+        where: { student_id: secondary_student_id },
+        transaction,
+      });
+      if (secCoins) {
+        const mainCoins = await StudentCoinsModel.findOne({
+          where: { student_id: main_student_id },
+          transaction,
+        });
+        if (mainCoins) {
+          await mainCoins.update({
+            coins: (mainCoins.coins || 0) + (secCoins.coins || 0),
+            scores: (mainCoins.scores || 0) + (secCoins.scores || 0),
+          }, { transaction });
+        } else {
+          await secCoins.update({ student_id: main_student_id }, { transaction });
+        }
+      }
+
+      // 10. Device sessiyalarini ko'chirish
+      await UserDeviceModel.update(
+        { student_id: main_student_id },
+        { where: { student_id: secondary_student_id, user_type: 'student' }, transaction },
+      );
+
+      // 11. Qo'shiladigan studentni o'chirish
+      await GroupStudentModel.destroy({ where: { student_id: secondary_student_id }, transaction });
+      await AttendanceModel.destroy({ where: { student_id: secondary_student_id }, transaction });
+      await StudentAnswerModel.destroy({ where: { student_id: secondary_student_id }, transaction });
+      await ExerciseResultModel.destroy({ where: { student_id: secondary_student_id }, transaction });
+      await VocabResultModel.destroy({ where: { student_id: secondary_student_id }, transaction });
+      await UnitResultModel.destroy({ where: { student_id: secondary_student_id }, transaction });
+      await PaymentModel.destroy({ where: { student_id: secondary_student_id }, transaction });
+      await ParentStudentModel.destroy({ where: { student_id: secondary_student_id }, transaction });
+      await StudentCoinsModel.destroy({ where: { student_id: secondary_student_id }, transaction });
+      await UserDeviceModel.destroy({
+        where: { student_id: secondary_student_id, user_type: 'student' },
+        transaction,
+      });
+
+      await secondaryStudent.destroy({ transaction });
+    });
+
+    return {
+      message: 'Studentlar muvaffaqiyatli birlashtirildi',
+      main_student_id,
+      secondary_student_id,
+    };
   }
 }

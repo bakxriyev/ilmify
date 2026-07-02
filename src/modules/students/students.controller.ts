@@ -31,6 +31,7 @@ import {
   StudentQueryDto,
   StudentResponseDto,
   BulkCreateStudentDto,
+  MergeStudentsDto,
 } from './dto/student.dto';
 import { multerOptions } from '../../config/multer.config'
 
@@ -215,7 +216,7 @@ async findAll(@Query() query: StudentQueryDto, @Req() req?: any) {
   }
 
   @Delete(':id')
-  @ApiOperation({ summary: "Studentni o'chirish" })
+  @ApiOperation({ summary: "Studentni butunlay o'chirish (hard delete)" })
   @ApiResponse({ status: HttpStatus.OK, description: "Student o'chirildi" })
   @ApiResponse({
     status: HttpStatus.NOT_FOUND,
@@ -223,5 +224,17 @@ async findAll(@Query() query: StudentQueryDto, @Req() req?: any) {
   })
   async remove(@Param('id', ParseIntPipe) id: number) {
     return await this.studentService.remove(id);
+  }
+
+  @Get('suspicious/all')
+  @ApiOperation({ summary: "Shubhali (dublikat) studentlarni aniqlash" })
+  async getSuspicious(@Req() req?: any) {
+    return await this.studentService.getSuspicious(req?.center_id);
+  }
+
+  @Post('merge')
+  @ApiOperation({ summary: "Ikki studentni birlashtirish" })
+  async mergeStudents(@Body() dto: MergeStudentsDto) {
+    return await this.studentService.mergeStudents(dto);
   }
 }

@@ -22,13 +22,15 @@ export class ReportsService {
   ) {}
 
   async getDaily(date: string, center_id?: number) {
-    const dayStart = date;
-    const dayEnd = date;
+    const paymentWhere: any = {
+      [Op.and]: [
+        Sequelize.where(Sequelize.fn('DATE', Sequelize.col('paid_at')), '=', date),
+        { status: PaymentStatus.PAID },
+      ],
+    };
+    if (center_id) paymentWhere[Op.and].push({ center_id });
 
-    const paymentWhere: any = { paid_at: dayStart, status: PaymentStatus.PAID };
-    if (center_id) paymentWhere.center_id = center_id;
-
-    const expenseWhere: any = { date: dayStart };
+    const expenseWhere: any = { date };
     if (center_id) expenseWhere.center_id = center_id;
 
     const [payments, expenses] = await Promise.all([
@@ -81,17 +83,18 @@ export class ReportsService {
 
   async getMonthly(year: number, month: number, center_id?: number) {
     const monthStart = `${year}-${String(month).padStart(2, '0')}-01`;
-    const lastDay = new Date(year, month, 0).getDate();
-    const monthEnd = `${year}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+    const nextMonth = month === 12 ? 1 : month + 1;
+    const nextMonthYear = month === 12 ? year + 1 : year;
+    const monthEnd = `${nextMonthYear}-${String(nextMonth).padStart(2, '0')}-01`;
 
     const paymentWhere: any = {
-      paid_at: { [Op.between]: [monthStart, monthEnd] },
+      paid_at: { [Op.gte]: monthStart, [Op.lt]: monthEnd },
       status: PaymentStatus.PAID,
     };
     if (center_id) paymentWhere.center_id = center_id;
 
     const expenseWhere: any = {
-      date: { [Op.between]: [monthStart, monthEnd] },
+      date: { [Op.gte]: monthStart, [Op.lt]: monthEnd },
     };
     if (center_id) expenseWhere.center_id = center_id;
 
@@ -178,12 +181,17 @@ export class ReportsService {
       where: center_id ? { center_id } : {},
     });
 
+    const now = new Date();
+    const currMonthStart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+    const nextMonthDate = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+    const currMonthEnd = nextMonthDate.toISOString().split('T')[0];
     const monthlyIncome = await this.paymentModel.sum('amount', {
       where: {
         ...(center_id ? { center_id } : {}),
         status: PaymentStatus.PAID,
         paid_at: {
-          [Op.gte]: `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}-01`,
+          [Op.gte]: currMonthStart,
+          [Op.lt]: currMonthEnd,
         },
       },
     });

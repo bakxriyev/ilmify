@@ -49,7 +49,7 @@ export class PaymentService {
     if (!group) throw new NotFoundException('Guruh topilmadi');
 
     const existing = await this.paymentModel.findOne({
-      where: { student_id: dto.student_id, group_id: dto.group_id, month: dto.month, year: dto.year },
+      where: { student_id: dto.student_id, group_id: dto.group_id, month: dto.month, year: dto.year, cancelled_at: null },
     });
     if (existing && existing.status === PaymentStatus.PAID) {
       throw new BadRequestException(`Bu oy uchun ushbu guruhga to'lov allaqachon to'langan`);

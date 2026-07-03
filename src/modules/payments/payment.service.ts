@@ -3,7 +3,7 @@ import { InjectModel, InjectConnection } from '@nestjs/sequelize';
 import { Op, Sequelize, WhereOptions } from 'sequelize';
 import { QueryTypes } from 'sequelize';
 import { PaymentModel, PaymentStatus } from './entities/payment.entity';
-import { ReceiptModel } from '../receipt/entities/receipt.entity';
+import { ReceiptModel, ReceiptStatus } from '../receipt/entities/receipt.entity';
 import { StudentModel } from '../students/model/student.entity';
 import { GroupModel } from '../groups/model/group.entity';
 import { GroupStudentModel } from '../group_student_model';
@@ -49,10 +49,10 @@ export class PaymentService {
     if (!group) throw new NotFoundException('Guruh topilmadi');
 
     const existing = await this.paymentModel.findOne({
-      where: { student_id: dto.student_id, month: dto.month, year: dto.year },
+      where: { student_id: dto.student_id, group_id: dto.group_id, month: dto.month, year: dto.year },
     });
     if (existing && existing.status === PaymentStatus.PAID) {
-      throw new BadRequestException('Bu oy uchun to\'lov allaqachon to\'langan');
+      throw new BadRequestException(`Bu oy uchun ushbu guruhga to'lov allaqachon to'langan`);
     }
 
     // Status "paid" bo'lsa, paid_at avtomatik shu kunning sanasiga tenglashadi
@@ -69,6 +69,8 @@ export class PaymentService {
       student_id: dto.student_id,
       group_id: dto.group_id,
       amount: dto.amount,
+      cash_amount: dto.payment_type === 'yarim_naqt_yarim_karta' ? (dto.cash_amount || 0) : null,
+      card_amount: dto.payment_type === 'yarim_naqt_yarim_karta' ? (dto.card_amount || 0) : null,
       month: dto.month,
       year: dto.year,
       status: dto.status || PaymentStatus.PAID,
@@ -132,7 +134,7 @@ export class PaymentService {
   }
 
   async findAll(group_id?: number, student_id?: number, month?: number, year?: number, status?: string, payment_type?: string, date_from?: string, date_to?: string, center_id?: number) {
-    const where: WhereOptions<any> = {};
+    const where: WhereOptions<any> = { cancelled_at: null };
     if (center_id) where.center_id = center_id;
     if (group_id) where.group_id = group_id;
     if (student_id) where.student_id = student_id;
@@ -157,9 +159,23 @@ export class PaymentService {
     });
   }
 
+  async findCancelled(center_id?: number) {
+    const where: any = { cancelled_at: { [Op.ne]: null } };
+    if (center_id) where.center_id = center_id;
+
+    return this.paymentModel.findAll({
+      where,
+      include: [
+        { model: StudentModel, attributes: ['id', 'first_name', 'last_name', 'phone_number'] },
+        { model: GroupModel, attributes: ['id', 'name', 'monthly_price'] },
+      ],
+      order: [['cancelled_at', 'DESC']],
+    });
+  }
+
   async findByStudent(studentId: number) {
     return this.paymentModel.findAll({
-      where: { student_id: studentId },
+      where: { student_id: studentId, cancelled_at: null },
       include: [{ model: GroupModel, attributes: ['id', 'name', 'monthly_price'] }],
       order: [['year', 'DESC'], ['month', 'DESC']],
     });
@@ -209,7 +225,7 @@ export class PaymentService {
       ],
     });
 
-    const paymentsWhere: any = { month, year };
+    const paymentsWhere: any = { month, year, cancelled_at: null };
     if (center_id) paymentsWhere.center_id = center_id;
     const allPayments = await this.paymentModel.findAll({ where: paymentsWhere });
 
@@ -358,7 +374,7 @@ export class PaymentService {
       result.push({
         student: entry.student,
         group: entry.group,
-        payment: latestPayment ? { id: latestPayment.id, amount: latestPayment.amount, status: latestPayment.status, paid_at: latestPayment.paid_at, payment_type: latestPayment.payment_type, note: latestPayment.note, created_by: latestPayment.created_by, created_at: latestPayment.created_at, student_id: latestPayment.student_id, group_id: latestPayment.group_id, month, year } : null,
+        payment: latestPayment ? { id: latestPayment.id, amount: latestPayment.amount, status: latestPayment.status, paid_at: latestPayment.paid_at, payment_type: latestPayment.payment_type, note: latestPayment.note, created_by: latestPayment.created_by, created_at: latestPayment.created_at, updated_at: latestPayment.updated_at, student_id: latestPayment.student_id, group_id: latestPayment.group_id, month, year } : null,
         status,
         month,
         year,
@@ -487,7 +503,7 @@ export class PaymentService {
     });
 
     const payments = await this.paymentModel.findAll({
-      where: { group_id: groupId, month: targetMonth, year: targetYear },
+      where: { group_id: groupId, month: targetMonth, year: targetYear, cancelled_at: null },
     });
 
     // Count total lessons in this month for the group (for proration)
@@ -612,6 +628,15 @@ export class PaymentService {
     
     const newStatus = dto.status || oldStatus;
     const newAmount = dto.amount !== undefined ? Number(dto.amount) : oldAmount;
+
+    // Split payment handling
+    if (dto.payment_type === 'yarim_naqt_yarim_karta') {
+      (dto as any).cash_amount = dto.cash_amount || 0;
+      (dto as any).card_amount = dto.card_amount || 0;
+    } else if (dto.payment_type && dto.payment_type !== 'yarim_naqt_yarim_karta') {
+      (dto as any).cash_amount = null;
+      (dto as any).card_amount = null;
+    }
 
     // Update center balance
     if (payment.center_id) {
@@ -739,14 +764,18 @@ export class PaymentService {
       }
     }
 
-    // Avval receiptlarni o'chirish (FK constraint uchun)
-    try {
-      await this.receiptModel.destroy({ where: { payment_id: id } });
-    } catch (err) {
-      this.logger.error(`Failed to delete receipts for payment ${id}: ${(err as any).message}`);
-    }
+    // Soft-delete: set cancelled_at instead of destroying
+    await payment.update({ cancelled_at: new Date() });
 
-    await payment.destroy();
+    // Update associated receipts to cancelled
+    try {
+      const receipts = await this.receiptModel.findAll({ where: { payment_id: id } });
+      for (const receipt of receipts) {
+        await receipt.update({ status: ReceiptStatus.CANCELLED } as any);
+      }
+    } catch (err) {
+      this.logger.error(`Failed to update receipt status for payment ${id}: ${(err as any).message}`);
+    }
 
     this.auditService.log({
       admin_id: adminId,
@@ -755,7 +784,7 @@ export class PaymentService {
       entity_type: 'payment',
       entity_id: id,
       entity_name: studentName,
-      description: `To'lov o'chirildi: ${studentName} | ${amount} so'm | ${monthLabel} ${payment.year} | Admin: ${adminName}`,
+      description: `To'lov bekor qilindi: ${studentName} | ${amount} so'm | ${monthLabel} ${payment.year} | Admin: ${adminName}`,
       center_id: payment.center_id,
       details: {
         student_name: studentName,
@@ -768,7 +797,7 @@ export class PaymentService {
 
     this.cacheService.del(`cache:${payment.center_id || 'global'}:/payments`);
 
-    return { message: 'To\'lov o\'chirildi' };
+    return { message: 'To\'lov bekor qilindi' };
   }
 
   async removeAllByCenter(center_id: number) {
@@ -805,6 +834,75 @@ export class PaymentService {
     const partialCount = await this.paymentModel.count({ where: { ...where, status: PaymentStatus.PARTIAL } });
     const totalAmount = await this.paymentModel.sum('amount', { where: { ...where, status: PaymentStatus.PAID } });
     return { total: totalPayments, paid: paidCount, unpaid: unpaidCount, partial: partialCount, total_amount: totalAmount || 0 };
+  }
+
+  async getTodayStats(center_id?: number) {
+    const today = new Date().toISOString().split('T')[0];
+    const where: any = { paid_at: today, status: { [Op.in]: [PaymentStatus.PAID, PaymentStatus.PARTIAL] } };
+    if (center_id) where.center_id = center_id;
+
+    const payments = await this.paymentModel.findAll({ where, raw: true });
+
+    let totalAmount = 0;
+    let totalCash = 0;
+    let totalCard = 0;
+    let splitCount = 0;
+    let splitCashAmount = 0;
+    let splitCardAmount = 0;
+    let naqtCount = 0;
+    let naqtAmount = 0;
+    let kartaCount = 0;
+    let kartaAmount = 0;
+    let clickCount = 0;
+    let otherCount = 0;
+    let count = 0;
+
+    for (const p of payments as any[]) {
+      const amount = Number(p.amount) || 0;
+      totalAmount += amount;
+      count++;
+
+      if (p.payment_type === 'yarim_naqt_yarim_karta') {
+        splitCount++;
+        const cashPart = Number(p.cash_amount) || 0;
+        const cardPart = Number(p.card_amount) || 0;
+        splitCashAmount += cashPart;
+        splitCardAmount += cardPart;
+        totalCash += cashPart;
+        totalCard += cardPart;
+      } else if (p.payment_type === 'naqt') {
+        naqtCount++;
+        naqtAmount += amount;
+        totalCash += amount;
+      } else if (p.payment_type === 'karta') {
+        kartaCount++;
+        kartaAmount += amount;
+        totalCard += amount;
+      } else if (p.payment_type === 'click') {
+        clickCount++;
+        totalCash += amount;
+      } else {
+        otherCount++;
+        totalCash += amount;
+      }
+    }
+
+    return {
+      date: today,
+      total_count: count,
+      total_amount: totalAmount,
+      total_cash: totalCash,
+      total_card: totalCard,
+      split_count: splitCount,
+      split_cash_amount: splitCashAmount,
+      split_card_amount: splitCardAmount,
+      naqt_count: naqtCount,
+      naqt_amount: naqtAmount,
+      karta_count: kartaCount,
+      karta_amount: kartaAmount,
+      click_count: clickCount,
+      other_count: otherCount,
+    };
   }
 
   async autoGenerateMonthlyPayments() {
@@ -980,7 +1078,7 @@ export class PaymentService {
 
     const paymentTypeLabel = (type: string | null | undefined) => {
       if (!type) return '-';
-      const map: any = { click: 'Click', naqt: 'Naqt', karta: 'Karta' };
+      const map: any = { click: 'Click', naqt: 'Naqt', karta: 'Karta', yarim_naqt_yarim_karta: 'Yarim naqt/karta' };
       return map[type] || type;
     };
 
@@ -1029,7 +1127,7 @@ export class PaymentService {
     const processedMonths = new Set<string>();
 
     const allPayments = await this.paymentModel.findAll({
-      where: { student_id: studentId },
+      where: { student_id: studentId, cancelled_at: null },
       include: [{ model: GroupModel, attributes: ['id', 'name', 'monthly_price'] }],
     });
 

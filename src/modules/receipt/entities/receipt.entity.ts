@@ -8,6 +8,7 @@ export enum ReceiptStatus {
   PRINTED = 'printed',
   FAILED = 'failed',
   REPRINTED = 'reprinted',
+  CANCELLED = 'cancelled',
 }
 
 @Table({ tableName: 'receipts', timestamps: false, indexes: [

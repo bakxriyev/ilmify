@@ -38,7 +38,7 @@ export class AttendanceService {
   }
 
   /*
-  LESSON ATTENDANCE YOZISH
+  LESSON ATTENDANCE YOZISHdsdsdsdsds
   */
   async markLessonAttendance(dto: MarkLessonAttendanceDto) {
     const lesson = await this.lessonRepo.findByPk(dto.lesson_id);

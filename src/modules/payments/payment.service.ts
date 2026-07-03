@@ -58,7 +58,7 @@ export class PaymentService {
     // Status "paid" bo'lsa, paid_at avtomatik shu kunning sanasiga tenglashadi
     let paid_at = dto.paid_at || null;
     if ((dto.status || PaymentStatus.PAID) === PaymentStatus.PAID && !paid_at) {
-      paid_at = new Date().toISOString().split('T')[0];
+      paid_at = new Date().toISOString();
     }
 
     const centerId = (dto as any).center_id || student.center_id || null;
@@ -145,7 +145,7 @@ export class PaymentService {
     if (date_from || date_to) {
       const paidAtWhere: any = {};
       if (date_from) paidAtWhere[Op.gte] = date_from;
-      if (date_to) paidAtWhere[Op.lte] = date_to;
+      if (date_to) paidAtWhere[Op.lt] = new Date(new Date(date_to).getTime() + 24 * 60 * 60 * 1000).toISOString().split('T')[0];
       where.paid_at = paidAtWhere;
     }
 
@@ -229,27 +229,32 @@ export class PaymentService {
     if (center_id) paymentsWhere.center_id = center_id;
     const allPayments = await this.paymentModel.findAll({ where: paymentsWhere });
 
-    const studentMap = new Map<number, any>();
+    const studentMap = new Map<string, any>();
 
     for (const rel of relations) {
       const relJson = rel.toJSON() as any;
       const student = relJson.student;
       const group = relJson.group;
       if (!student || !group) continue;
-      const key = Number(student.id);
+      const compositeKey = `${student.id}-${group.id}`;
 
-      if (!studentMap.has(key)) {
-        studentMap.set(key, {
-          student: { id: key, first_name: student.first_name, last_name: student.last_name, phone_number: student.phone_number },
+      if (!studentMap.has(compositeKey)) {
+        studentMap.set(compositeKey, {
+          student: { id: Number(student.id), first_name: student.first_name, last_name: student.last_name, phone_number: student.phone_number },
           group: { id: Number(group.id), name: group.name, monthly_price: Number(group.monthly_price) || 0 },
           month, year, relationGroupId: Number(group.id),
         });
       }
     }
 
-    const paymentStudentsToLoad = allPayments
-      .filter(p => !studentMap.has(Number(p.student_id)) && p.group_id)
-      .map(p => Number(p.student_id));
+    const paymentStudentsToLoad: number[] = [];
+    for (const p of allPayments) {
+      if (!p.group_id) continue;
+      const ck = `${p.student_id}-${p.group_id}`;
+      if (!studentMap.has(ck)) {
+        paymentStudentsToLoad.push(Number(p.student_id));
+      }
+    }
     const uniqueStudentIds = [...new Set(paymentStudentsToLoad)];
     if (uniqueStudentIds.length > 0) {
       const extraStudents = await this.studentModel.findAll({
@@ -261,24 +266,24 @@ export class PaymentService {
       const extraGroups = extraGroupIds.length > 0 ? await this.groupModel.findAll({
         where: { id: extraGroupIds },
         attributes: ['id', 'name', 'monthly_price'],
+
       }) : [];
       const extraGroupMap = new Map(extraGroups.map(g => [Number(g.id), g]));
 
       for (const p of allPayments) {
-        const key = Number(p.student_id);
-        if (studentMap.has(key)) continue;
-        const stu = extraStudentMap.get(key);
+        const ck = `${p.student_id}-${p.group_id}`;
+        if (studentMap.has(ck)) continue;
+        const stu = extraStudentMap.get(Number(p.student_id));
         if (!stu || !p.group_id) continue;
         const grp = extraGroupMap.get(Number(p.group_id));
         if (!grp) continue;
-        studentMap.set(key, {
-          student: { id: key, first_name: stu.first_name, last_name: stu.last_name, phone_number: stu.phone_number },
+        studentMap.set(ck, {
+          student: { id: Number(p.student_id), first_name: stu.first_name, last_name: stu.last_name, phone_number: stu.phone_number },
           group: { id: Number(grp.id), name: grp.name, monthly_price: Number(grp.monthly_price) || 0 },
           month, year, relationGroupId: Number(grp.id),
         });
       }
     }
-
     const groupIds = [...new Set(relations.map(r => Number(r.group_id)))];
     const totalLessonsPerGroup = new Map<number, number>();
     if (groupIds.length > 0) {
@@ -318,7 +323,7 @@ export class PaymentService {
       const groupId = entry.relationGroupId;
       const totalLessons = totalLessonsPerGroup.get(groupId) || 0;
 
-      const studentPayments = allPayments.filter(p => Number(p.student_id) === entry.student.id);
+      const studentPayments = allPayments.filter(p => Number(p.student_id) === entry.student.id && Number(p.group_id) === groupId);
       const paidPayments = studentPayments.filter(p => p.status === PaymentStatus.PAID);
       const partialPayments = studentPayments.filter(p => p.status === PaymentStatus.PARTIAL);
       const totalPaidAmount = paidPayments.reduce((sum, p) => sum + Number(p.amount), 0) +
@@ -615,7 +620,7 @@ export class PaymentService {
     
     // Agar status "paid" o'zgartirilsa, avtomatik paid_at-ni bugunning sanasiga tenglash
     if (dto.status === PaymentStatus.PAID && !dto.paid_at) {
-      dto.paid_at = new Date().toISOString().split('T')[0];
+      dto.paid_at = new Date().toISOString();
     }
     
     // Agar paid_at berilsa, lekin status berilmasa, status PAID bo'ladi
@@ -837,8 +842,9 @@ export class PaymentService {
   }
 
   async getTodayStats(center_id?: number) {
-    const today = new Date().toISOString().split('T')[0];
-    const where: any = { paid_at: today, status: { [Op.in]: [PaymentStatus.PAID, PaymentStatus.PARTIAL] } };
+    const todayStart = new Date().toISOString().split('T')[0];
+    const tomorrow = new Date(new Date().getTime() + 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+    const where: any = { paid_at: { [Op.gte]: todayStart, [Op.lt]: tomorrow }, status: { [Op.in]: [PaymentStatus.PAID, PaymentStatus.PARTIAL] } };
     if (center_id) where.center_id = center_id;
 
     const payments = await this.paymentModel.findAll({ where, raw: true });
@@ -888,7 +894,7 @@ export class PaymentService {
     }
 
     return {
-      date: today,
+      date: todayStart,
       total_count: count,
       total_amount: totalAmount,
       total_cash: totalCash,

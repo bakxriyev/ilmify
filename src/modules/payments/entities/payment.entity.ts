@@ -47,7 +47,7 @@ export class PaymentModel extends Model {
   @Column({ type: DataType.ENUM(...Object.values(PaymentStatus)), defaultValue: PaymentStatus.UNPAID })
   status: PaymentStatus;
 
-  @Column({ type: DataType.DATEONLY, allowNull: true })
+  @Column({ type: DataType.DATE, allowNull: true })
   paid_at: string;
 
   @Column({ type: DataType.STRING, allowNull: true })

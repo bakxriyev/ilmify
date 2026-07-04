@@ -204,6 +204,7 @@ export class GroupStudentService {
   async remove(id: number): Promise<void> {
     const groupStudent = await this.findOne(id);
     await groupStudent.update({ left_date: new Date() });
+    await StudentModel.update({ group_id: null }, { where: { id: groupStudent.student_id } });
   }
 
   async removeByGroupAndStudent(groupId: number, studentId: number): Promise<void> {
@@ -219,6 +220,7 @@ export class GroupStudentService {
     }
 
     await groupStudent.update({ left_date: new Date() });
+    await StudentModel.update({ group_id: null }, { where: { id: studentId } });
   }
 
   async bulkAddStudentsToGroup(
@@ -269,6 +271,10 @@ export class GroupStudentService {
       },
     );
 
+    await StudentModel.update(
+      { group_id: null },
+      { where: { id: { [Op.in]: studentIds }, group_id: groupId } },
+    );
   }
 
   async findAllTrial() {

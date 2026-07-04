@@ -63,4 +63,4 @@ export class CreateAdminDto {
   @IsNumber()
   center_id?: number;
 }
-
+67

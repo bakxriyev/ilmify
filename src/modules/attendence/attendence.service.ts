@@ -148,16 +148,26 @@ export class AttendanceService {
 
     const lessonIds = lessons.map((l) => l.id);
 
+    // Faqat guruhdagi aktiv studentlarni olish (left_date = null)
+    let activeStudentIds: number[] = [];
+    try {
+      const activeGroupStudents = await this.groupStudentRepo.findAll({
+        where: { group_id, left_date: null },
+        attributes: ['student_id', 'joined_date'],
+      });
+      activeStudentIds = activeGroupStudents.map(gs => Number(gs.student_id));
+    } catch {}
+
     const attendance = await this.attendanceRepo.findAll({
       where: { lesson_id: lessonIds },
       attributes: ['id', 'lesson_id', 'student_id', 'is_present', 'reason'],
     });
 
-    // Get student join dates for the group
+    // Get student join dates for the group (faqat aktiv studentlar)
     let studentJoinDates: Record<number, string> = {};
     try {
       const groupStudents = await this.groupStudentRepo.findAll({
-        where: { group_id },
+        where: { group_id, left_date: null },
         attributes: ['student_id', 'joined_date'],
       });
       for (const gs of groupStudents) {
@@ -167,6 +177,8 @@ export class AttendanceService {
 
     const map: Record<number, Record<number, { is_present: boolean; reason?: string }>> = {};
     for (const a of attendance) {
+      // Faqat aktiv studentlarning attendance'larini qo'shish
+      if (activeStudentIds.length > 0 && !activeStudentIds.includes(Number(a.student_id))) continue;
       if (!map[a.lesson_id]) map[a.lesson_id] = {};
       map[a.lesson_id][a.student_id] = { is_present: a.is_present, reason: a.reason || undefined };
     }

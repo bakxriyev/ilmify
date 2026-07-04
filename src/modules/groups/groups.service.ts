@@ -328,7 +328,7 @@ async create(createGroupDto: CreateGroupDto, center_id?: number): Promise<GroupM
     await this.findOne(groupId); // Guruh borligini tekshirish
 
     const relations = await this.groupStudentModel.findAll({
-      where: { group_id: groupId },
+      where: { group_id: groupId, left_date: null },
       include: [{ model: StudentModel, as: 'student' }],
     });
 

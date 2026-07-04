@@ -403,6 +403,13 @@ export class EducationCenterService implements OnModuleInit {
     return { server_cost: cost };
   }
 
+  async updateSalaryVisibility(centerId: number, salaryVisible: boolean) {
+    const center = await this.centerModel.findByPk(centerId);
+    if (!center) throw new NotFoundException('Markaz topilmadi');
+    await center.update({ salary_visible: salaryVisible });
+    return { salary_visible: salaryVisible };
+  }
+
   async checkStudentLimit(centerId: number): Promise<void> {
     const limit = await this.getStudentLimit(centerId);
     const count = await this.studentModel.count({ where: { center_id: centerId } });

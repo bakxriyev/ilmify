@@ -72,6 +72,35 @@ export class TeacherCommissionsService {
     await commission.destroy();
   }
 
+  async calculateTeacherSalary(teacherId: number, month: number, year: number, center_id?: number) {
+    const teacher = await this.teacherModel.findByPk(teacherId, {
+      attributes: ['id', 'first_name', 'last_name', 'phone_number', 'teacher_type', 'center_id'],
+      include: [
+        { model: GroupModel, as: 'mainGroups', attributes: ['id', 'name', 'monthly_price'] },
+        { model: GroupModel, as: 'supportGroups', attributes: ['id', 'name', 'monthly_price'] },
+      ],
+    });
+    if (!teacher) throw new NotFoundException('Teacher not found');
+
+    const allSalaries = await this.calculateSalaries(month, year, center_id);
+    const teacherSalary = allSalaries.find(s => Number(s.teacher_id) === teacherId);
+    return teacherSalary || {
+      teacher_id: teacherId,
+      teacher_name: `${teacher.first_name} ${teacher.last_name}`,
+      phone_number: teacher.phone_number || '',
+      teacher_type: teacher.teacher_type === 'MAIN_TEACHER' ? 'Asosiy' : 'Yordamchi',
+      percentage: 0,
+      total_payments: 0,
+      total_expected: 0,
+      salary: 0,
+      total_students: 0,
+      total_groups: 0,
+      paid_students: 0,
+      unpaid_students: 0,
+      groups: [],
+    };
+  }
+
   async calculateSalaries(month: number, year: number, center_id?: number) {
     const centerFilter = center_id ? { center_id } : {};
 

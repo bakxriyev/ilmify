@@ -53,6 +53,9 @@ export class EducationCenterModel extends Model {
   @Column({ type: DataType.BOOLEAN, defaultValue: false })
   call_center_enabled: boolean;
 
+  @Column({ type: DataType.BOOLEAN, defaultValue: true })
+  salary_visible: boolean;
+
   @Column({ type: DataType.JSON, defaultValue: {} })
   features: Record<string, boolean>;
 

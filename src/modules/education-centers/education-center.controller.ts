@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Body, Patch, Param, Delete, UseInterceptors, UploadedFile, Req, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { Controller, Get, Post, Put, Body, Patch, Param, Delete, UseInterceptors, UploadedFile, Req, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { diskStorage } from 'multer';
 import { extname, join } from 'path';
@@ -97,6 +97,23 @@ export class EducationCenterController {
   @ApiOperation({ summary: 'Markaz logotipini ochirish' })
   async removeLogo(@Param('id') id: string) {
     return this.service.updateLogo(Number(id), null);
+  }
+
+  @Get('settings/salary-visibility')
+  @ApiOperation({ summary: 'Oylik ko\'rinishi sozlamasini olish' })
+  async getSalaryVisibility(@Req() req?: any) {
+    const centerId = req?.center_id || req?.headers?.['x-center-id'];
+    if (!centerId) return { salary_visible: true };
+    const center = await this.service.findOne(Number(centerId));
+    return { salary_visible: center.salary_visible ?? true };
+  }
+
+  @Put('settings/salary-visibility')
+  @ApiOperation({ summary: 'Oylik ko\'rinishi sozlamasini yangilash' })
+  async updateSalaryVisibility(@Req() req?: any, @Body('salary_visible') salaryVisible?: boolean) {
+    const centerId = req?.center_id || req?.headers?.['x-center-id'];
+    if (!centerId) throw new NotFoundException('Markaz topilmadi');
+    return this.service.updateSalaryVisibility(Number(centerId), salaryVisible ?? true);
   }
 
   @Get(':id')

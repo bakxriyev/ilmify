@@ -16,12 +16,16 @@ export class TeacherCommissionsController {
   }
 
   @Get('salaries')
-  @ApiOperation({ summary: 'Ustozlarning oylik maoshlarini hisoblash' })
+  @ApiOperation({ summary: 'Ustozlarning oylik maoshlarini hisoblash (teacher_id optional)' })
   calculateSalaries(
     @Query('month', ParseIntPipe) month: number,
     @Query('year', ParseIntPipe) year: number,
+    @Query('teacher_id') teacherId?: number,
     @Req() req?: any,
   ) {
+    if (teacherId) {
+      return this.service.calculateTeacherSalary(Number(teacherId), month, year, req?.center_id);
+    }
     return this.service.calculateSalaries(month, year, req?.center_id);
   }
 

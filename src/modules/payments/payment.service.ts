@@ -1084,7 +1084,7 @@ export class PaymentService {
 
     const paymentTypeLabel = (type: string | null | undefined) => {
       if (!type) return '-';
-      const map: any = { click: 'Click', naqt: 'Naqt', karta: 'Karta', yarim_naqt_yarim_karta: 'Yarim naqt/karta' };
+      const map: any = { click: 'Click', naqt: 'Naqd', karta: 'Karta', yarim_naqt_yarim_karta: 'Yarim naqd/karta' };
       return map[type] || type;
     };
 

@@ -5,6 +5,7 @@ import { ScheduleModule } from '@nestjs/schedule';
 import { SequelizeModule } from '@nestjs/sequelize';
 import { UnitModel, UnitModule } from './modules/units';
 import {GroupModel, GroupStudentModel, RedoIncorrectTaskModel, StudentModel, VocabAnswerModel, VocabModel, VocabResultModel } from './modules';
+import { TransferHistoryModel } from './modules/students/model/transfer-history.entity';
 import { TeacherModule } from './modules/teachers';
 import { StudentModule } from './modules/students';
 import { GroupModule } from './modules/groups';
@@ -131,7 +132,7 @@ import { TeacherCommissionsModule } from './modules/teacher-commissions/teacher-
              username: config.get<string>('databaseConfig.user'),
              password: config.get<string>('databaseConfig.password'),
              database: config.get<string>('databaseConfig.dbname'),
-              models: [TariffModel, TeacherModel,LevelModel,AdminModel,UserDeviceModel,GroupLessonModel,RedoIncorrectTaskModel,StudentModel,GroupModel,GroupStudentModel,AttendanceModel,UnitModel,ExerciseModel,TaskModel,StudentAnswerModel,ExerciseResultModel,VocabModel,VocabAnswerModel,VocabResultModel,UnitResultModel,StudentCoinsModel,TeacherCoinLogModel,TaskCoinLogModel,ChatRoomModel,ChatMessageModel,MessageStatusModel,ParentModel,ParentStudentModel,RoomModel,PaymentModel,EducationCenterModel,CenterBranchModel,LeadModel,LeadSourceModel,TelegramSettingsModel,TelegramBotModel,TelegramChatModel,TelegramMessageModel,TelegramTemplateModel,TelegramBroadcastModel,AutoNotificationConfigModel,AutoNotificationLogModel,SmsLogModel,SmsTemplateModel,CenterApplicationModel,AuditLogModel,TeacherAttendanceLocationModel,TeacherAttendanceModel,ExpenseModel,ReceiptModel,ReceiptTemplateModel,PrinterModel,AcademySettingModel,PrinterAgentModel,PrinterJobModel,TeacherCommissionModel],
+               models: [TariffModel, TeacherModel,LevelModel,AdminModel,UserDeviceModel,GroupLessonModel,RedoIncorrectTaskModel,StudentModel,GroupModel,GroupStudentModel,AttendanceModel,UnitModel,ExerciseModel,TaskModel,StudentAnswerModel,ExerciseResultModel,VocabModel,VocabAnswerModel,VocabResultModel,UnitResultModel,StudentCoinsModel,TeacherCoinLogModel,TaskCoinLogModel,ChatRoomModel,ChatMessageModel,MessageStatusModel,ParentModel,ParentStudentModel,RoomModel,PaymentModel,EducationCenterModel,CenterBranchModel,LeadModel,LeadSourceModel,TelegramSettingsModel,TelegramBotModel,TelegramChatModel,TelegramMessageModel,TelegramTemplateModel,TelegramBroadcastModel,AutoNotificationConfigModel,AutoNotificationLogModel,SmsLogModel,SmsTemplateModel,CenterApplicationModel,AuditLogModel,TeacherAttendanceLocationModel,TeacherAttendanceModel,ExpenseModel,ReceiptModel,ReceiptTemplateModel,PrinterModel,AcademySettingModel,PrinterAgentModel,PrinterJobModel,TeacherCommissionModel,TransferHistoryModel],
              sync: { alter: !isProd },
              synchronize: !isProd,
              logging: isProd ? false : console.log,

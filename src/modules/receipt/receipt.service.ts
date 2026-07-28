@@ -98,41 +98,41 @@ export class ReceiptService {
     const centerLogo = center?.logo ? `${process.env.API_URL || 'https://api.ilmify-edu.uz'}/uploads/centers/${center.logo}` : undefined;
 
     // Build receipt data
-    const receiptData: ReceiptData = {
-      academyName: settings.academy_name || center?.name || 'Academy',
-      logo: centerLogo || settings.logo || undefined,
-      address: settings.address || undefined,
-      phones: [settings.phone1, settings.phone2, settings.phone3].filter(Boolean),
-      website: settings.website || undefined,
-      instagram: settings.instagram || undefined,
-      telegramBot: settings.telegram_bot_link || undefined,
-      telegramChannel: settings.telegram_channel || undefined,
-      facebook: settings.facebook || undefined,
-      youtube: settings.youtube || undefined,
-      tiktok: settings.tiktok || undefined,
-      googleMaps: settings.google_maps || undefined,
-      receiptNumber,
-      date: now.toLocaleDateString('uz-UZ'),
-      time: now.toLocaleTimeString('uz-UZ', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-      adminName,
-      studentName: `${student.first_name} ${student.last_name}`.trim(),
-      studentPhone: student.phone_number || '',
-      studentPassword: (student as any).password || '',
-      groupName: group?.name || '',
-      paidMonths,
-      paymentType: payment.payment_type || 'Naqt',
-      amount,
-      discount,
-      penalty,
-      total,
-      note: payment.note || undefined,
-      footerText: settings.footer_text || undefined,
-      receiptNote: settings.receipt_note || undefined,
-      thankYouText: settings.receipt_thank_you_text || 'Rahmat! Yana tashrif buyuring.',
-      receiptHeader: settings.receipt_header || undefined,
-      receiptFooter: settings.receipt_footer || undefined,
-      qrVerifyUrl: `${settings.website || 'https://academy.uz'}/verify/${receiptNumber}`,
-    };
+const receiptData: ReceiptData = {
+            academyName: settings.academy_name || center?.name || 'Academy',
+            logo: centerLogo || settings.logo || undefined,
+            address: settings.address || undefined,
+            phones: [settings.phone1, settings.phone2, settings.phone3].filter(Boolean),
+            website: settings.website || undefined,
+            instagram: settings.instagram || undefined,
+            telegramBot: settings.telegram_bot_link || undefined,
+            telegramChannel: settings.telegram_channel || undefined,
+            facebook: settings.facebook || undefined,
+            youtube: settings.youtube || undefined,
+            tiktok: settings.tiktok || undefined,
+            googleMaps: settings.google_maps || undefined,
+            receiptNumber: original.receipt_number,
+            date: new Date().toLocaleDateString('uz-UZ'),
+            time: new Date().toLocaleTimeString('uz-UZ', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+            adminName: 'Reprint',
+            studentName: student ? `${student.first_name} ${student.last_name}`.trim() : 'N/A',
+            studentPhone: student?.phone_number || '',
+            studentPassword: (student as any).password || '',
+            groupName: (payment as any).group?.name || '',
+            paidMonths: [],
+            paymentType: payment.payment_type || 'Naqd',
+            amount: Number(original.amount),
+            discount: Number(original.discount),
+            penalty: Number(original.penalty),
+            total: Number(original.total),
+            note: payment.note || undefined,
+            footerText: settings.footer_text || undefined,
+            receiptNote: settings.receipt_note || undefined,
+            thankYouText: settings.receipt_thank_you_text || 'Rahmat!',
+            receiptHeader: settings.receipt_header || undefined,
+            receiptFooter: settings.receipt_footer || undefined,
+            qrVerifyUrl: `${settings.website || 'https://academy.uz'}/verify/${original.receipt_number}`,
+          };
 
     // Save receipt record
     const receipt = await this.receiptModel.create({
@@ -206,6 +206,7 @@ export class ReceiptService {
       center_id,
       printed_by: admin_id || null,
       client_ip: client_ip || null,
+      print_attempts: 0,
     } as any);
 
     // Try to print
@@ -223,28 +224,23 @@ export class ReceiptService {
           const academy = await this.academyModel.findOne({ where: { center_id } });
           const settings: any = academy || {};
 
+          const center = await EducationCenterModel.findByPk(center_id, { attributes: ['id', 'name', 'logo'] });
+          const centerLogo = center?.logo ? `${process.env.API_URL || 'https://api.ilmify-edu.uz'}/uploads/centers/${center.logo}` : undefined;
+
           const receiptData: ReceiptData = {
-            academyName: settings.academy_name || 'Academy',
+            academyName: settings.academy_name || center?.name || 'Academy',
+            logo: centerLogo || settings.logo || undefined,
+            address: settings.address || undefined,
             phones: [settings.phone1, settings.phone2, settings.phone3].filter(Boolean),
             website: settings.website || undefined,
             instagram: settings.instagram || undefined,
             telegramBot: settings.telegram_bot_link || undefined,
-            receiptNumber: original.receipt_number,
-            date: new Date().toLocaleDateString('uz-UZ'),
-            time: new Date().toLocaleTimeString('uz-UZ', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-            adminName: 'Reprint',
-            studentName: student ? `${student.first_name} ${student.last_name}`.trim() : 'N/A',
-            studentPhone: student?.phone_number || '',
-            groupName: (payment as any).group?.name || '',
-            paidMonths: [],
-            paymentType: payment.payment_type || 'Naqt',
-            amount: Number(original.amount),
-            discount: Number(original.discount),
-            penalty: Number(original.penalty),
-            total: Number(original.total),
-            thankYouText: settings.receipt_thank_you_text || 'Rahmat!',
-            qrVerifyUrl: `${settings.website || 'https://academy.uz'}/verify/${original.receipt_number}`,
-          };
+            telegramChannel: settings.telegram_channel || undefined,
+            facebook: settings.facebook || undefined,
+            youtube: settings.youtube || undefined,
+            tiktok: settings.tiktok || undefined,
+            googleMaps: settings.google_maps || undefined,
+            receiptNumber: original.recei
 
           const config: PrinterConfig = this.printerService.toConfig(printer);
           await this.escposService.printViaLAN(receiptData, config);

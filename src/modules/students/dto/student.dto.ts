@@ -213,3 +213,17 @@ export class MergeStudentsDto {
   @ApiProperty({ description: 'Qo\'shiladigan student ID (bu student o\'chiriladi)' })
   secondary_student_id: number;
 }
+
+export class TransferStudentDto {
+  @ApiProperty({ description: 'Student ID' })
+  @IsNumber()
+  student_id: number;
+
+  @ApiProperty({ description: 'Hozirgi guruh ID' })
+  @IsNumber()
+  from_group_id: number;
+
+  @ApiProperty({ description: 'Yangi guruh ID' })
+  @IsNumber()
+  to_group_id: number;
+}

@@ -13,6 +13,7 @@ import { GroupModel } from '../groups/model/group.entity';
 import { TeacherModel } from '../teachers/model/teacher.model';
 import { LevelModel } from '../level/model/level.entity';
 import { GroupStudentModel } from '../group_student_model';
+import { TransferHistoryModel } from './model/transfer-history.entity';
 import { AttendanceModel } from '../attendence/model/attendence.entity';
 import { StudentAnswerModel } from '../student-answer/model/student-answer.entity';
 import { ExerciseResultModel } from '../exercises_result/model/exercises_result.entity';
@@ -36,6 +37,7 @@ import {
   BulkCreateStudentDto,
   AssignToGroupDto,
   MergeStudentsDto,
+  TransferStudentDto,
 } from './dto/student.dto';
 
 @Injectable()
@@ -750,6 +752,77 @@ export class StudentService {
       total_suspicious: groups.reduce((sum, g) => sum + g.students.length, 0),
       total_groups: groups.length,
       groups,
+    };
+  }
+
+  // ================= TRANSFER STUDENT =================
+  async transferStudent(dto: TransferStudentDto, context: { transferred_by?: number; transferred_by_name?: string; center_id?: number }) {
+    const { student_id, from_group_id, to_group_id } = dto;
+
+    const student = await this.studentModel.findByPk(student_id);
+    if (!student) throw new NotFoundException('Student topilmadi');
+
+    const fromGroup = await this.sequelize.model('GroupModel').findByPk(from_group_id) as any;
+    if (!fromGroup) throw new NotFoundException('Hozirgi guruh topilmadi');
+
+    const toGroup = await this.sequelize.model('GroupModel').findByPk(to_group_id) as any;
+    if (!toGroup) throw new NotFoundException('Yangi guruh topilmadi');
+
+    if (from_group_id === to_group_id) {
+      throw new BadRequestException('Student allaqachon shu guruhda');
+    }
+
+    await this.sequelize.transaction(async (transaction) => {
+      const existingRelation = await GroupStudentModel.findOne({
+        where: { group_id: from_group_id, student_id, left_date: null },
+        transaction,
+      });
+      if (!existingRelation) {
+        throw new BadRequestException('Student bu guruhda emas');
+      }
+
+      await existingRelation.update({ left_date: new Date() }, { transaction });
+
+      const targetRelation = await GroupStudentModel.findOne({
+        where: { group_id: to_group_id, student_id },
+        transaction,
+      });
+      if (targetRelation) {
+        if (!targetRelation.left_date) {
+          throw new BadRequestException('Student allaqachon bu guruhda');
+        }
+        await targetRelation.update({ joined_date: new Date(), left_date: null }, { transaction });
+      } else {
+        await GroupStudentModel.create({
+          group_id: to_group_id,
+          student_id,
+          joined_date: new Date(),
+        }, { transaction });
+      }
+
+      await StudentModel.update(
+        { group_id: to_group_id },
+        { where: { id: student_id }, transaction },
+      );
+
+      await TransferHistoryModel.create({
+        student_id,
+        from_group_id,
+        to_group_id,
+        from_group_name: fromGroup.name,
+        to_group_name: toGroup.name,
+        transferred_by: context.transferred_by || null,
+        transferred_by_name: context.transferred_by_name || null,
+        center_id: context.center_id || student.center_id,
+        transferred_at: new Date(),
+      }, { transaction });
+    });
+
+    return {
+      message: 'Student muvaffaqiyatli ko\'chirildi',
+      student_id,
+      from_group: fromGroup.name,
+      to_group: toGroup.name,
     };
   }
 

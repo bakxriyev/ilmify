@@ -74,6 +74,8 @@ export class TeacherController {
     @Query('gmail') gmail?: string,
     @Query('phone_number') phone_number?: string,
     @Query('group_id') group_id?: string,
+    @Query('month') month?: string,
+    @Query('year') year?: string,
     @Req() req?: any,
   ) {
     return this.teacherService.findAll({
@@ -87,7 +89,41 @@ export class TeacherController {
       gmail,
       phone_number,
       group_id: group_id === 'notnull' ? 'notnull' : group_id ? parseInt(group_id) : undefined,
+      month: month ? parseInt(month) : undefined,
+      year: year ? parseInt(year) : undefined,
     });
+  }
+
+  @Get('payment-report')
+  @ApiOperation({ summary: "O'qituvchilar to'lov hisoboti (o'qituvchi, o'quvchilar, to'lagan/foiz)" })
+  async getPaymentReport(
+    @Query('month') month?: string,
+    @Query('year') year?: string,
+    @Req() req?: any,
+  ) {
+    return this.teacherService.getPaymentReport(
+      month ? parseInt(month) : undefined,
+      year ? parseInt(year) : undefined,
+      req?.center_id,
+    );
+  }
+
+  @Get(':id/payment-report')
+  @ApiOperation({ summary: "Bitta o'qituvchining o'quvchilar to'lov hisoboti" })
+  async getTeacherPaymentReport(
+    @Param('id', ParseIntPipe) id: number,
+    @Query('month') month?: string,
+    @Query('year') year?: string,
+    @Query('group_id') group_id?: string,
+    @Req() req?: any,
+  ) {
+    return this.teacherService.getTeacherPaymentDetail(
+      id,
+      month ? parseInt(month) : undefined,
+      year ? parseInt(year) : undefined,
+      group_id ? parseInt(group_id) : undefined,
+      req?.center_id,
+    );
   }
 
   @Get(':id')

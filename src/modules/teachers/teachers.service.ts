@@ -10,6 +10,9 @@ import { RoomModel } from '../rooms/entities/room.entity';
 import { UserDeviceModel } from '../user_device/entities/user_device.entity';
 import { GroupLessonModel } from '../group-lesson/entities/group-lesson.entity';
 import { EducationCenterModel } from '../education-centers/entities/education-center.entity';
+import { StudentModel } from '../students/model/student.entity';
+import { PaymentModel, PaymentStatus } from '../payments/entities/payment.entity';
+import { Sequelize } from 'sequelize';
 import { CreateTeacherDto, UpdateTeacherDto, UpdateTeacherPasswordDto } from './dto';
 
 @Injectable()
@@ -17,8 +20,16 @@ export class TeacherService {
   constructor(
     @InjectModel(TeacherModel)
     private teacherModel: typeof TeacherModel,
+    @InjectModel(GroupModel)
+    private groupModel: typeof GroupModel,
     @InjectModel(GroupStudentModel)
     private groupStudentModel: typeof GroupStudentModel,
+    @InjectModel(StudentModel)
+    private studentModel: typeof StudentModel,
+    @InjectModel(PaymentModel)
+    private paymentModel: typeof PaymentModel,
+    @InjectModel(GroupLessonModel)
+    private groupLessonModel: typeof GroupLessonModel,
   ) {}
 
   async findAll(params: {
@@ -32,8 +43,10 @@ export class TeacherService {
     gmail?: string;
     phone_number?: string;
     group_id?: number | 'notnull';
+    month?: number;
+    year?: number;
   } = {}) {
-    const { center_id, page = 1, limit = 10, sort_by, sort_order, first_name, last_name, gmail, phone_number, group_id } = params;
+    const { center_id, page = 1, limit = 10, sort_by, sort_order, first_name, last_name, gmail, phone_number, group_id, month, year } = params;
     const offset = (page - 1) * limit;
 
     const where: any = {};
@@ -100,14 +113,412 @@ export class TeacherService {
       distinct: true,
     });
 
+    // ---- Payment report stats (monthly) per teacher ----
+    const targetMonth = month || new Date().getMonth() + 1;
+    const targetYear = year || new Date().getFullYear();
+    let enriched: any[] = rows;
+    try {
+      const teacherGroupIds = new Map<number, number[]>();
+      const allGroupIds: number[] = [];
+      for (const row of rows) {
+        const gs = [...((row as any).mainGroups || []), ...((row as any).supportGroups || [])].map((g: any) => Number(g.id));
+        teacherGroupIds.set(Number(row.id), gs);
+        allGroupIds.push(...gs);
+      }
+      const uniqueGroupIds = [...new Set(allGroupIds)];
+      const statusMap = uniqueGroupIds.length > 0
+        ? await this.computeMonthStatusMap(uniqueGroupIds, targetMonth, targetYear)
+        : new Map<string, any>();
+
+      enriched = rows.map((row) => {
+        const json = row.toJSON() as any;
+        const groups = teacherGroupIds.get(Number(row.id)) || [];
+        const groupSet = new Set(groups.map(String));
+        const entries: any[] = [];
+        for (const [key, val] of statusMap) {
+          const parts = key.split('-');
+          if (groupSet.has(parts[parts.length - 1])) entries.push(val);
+        }
+        const paid = entries.filter(e => e.status === PaymentStatus.PAID).length;
+        const unpaid = entries.filter(e => e.status === PaymentStatus.UNPAID).length;
+        const partial = entries.filter(e => e.status === PaymentStatus.PARTIAL).length;
+        const totalPaid = entries.reduce((s, e) => s + Number(e.paid_amount), 0);
+        const totalDebt = entries.reduce((s, e) => s + Number(e.debt), 0);
+        json.groups_count = groups.length;
+        json.students_count = entries.length;
+        json.paid_count = paid;
+        json.unpaid_count = unpaid;
+        json.partial_count = partial;
+        json.paid_percent = entries.length > 0 ? Math.round((paid / entries.length) * 100) : 0;
+        json.total_paid_amount = totalPaid;
+        json.total_debt = totalDebt;
+        return json;
+      });
+    } catch (err) {
+      // Stat hisoblashdagi xatolik ro'yxatni buzmasligi kerak
+      console.error(`[TeacherService] payment stats error:`, (err as any)?.message);
+    }
+
     return {
-      data: rows,
+      data: enriched,
       pagination: {
         total: count,
         page,
         limit,
         totalPages: Math.ceil(count / limit),
       },
+    };
+  }
+
+  /**
+   * O'qituvchining bir oydagi to'lov holatlarini hisoblab beradigan umumiy mexanizm.
+   * Guruhlar ro'yxati va oy/yil beriladi. Natija: `${student_id}-${group_id}` -> { student, group, payment, status, ... }
+   */
+  private async computeMonthStatusMap(groupIds: number[], month: number, year: number): Promise<Map<string, any>> {
+    const monthStart = new Date(year, month - 1, 1);
+    const monthEnd = new Date(year, month, 0, 23, 59, 59);
+
+    const relations = await this.groupStudentModel.findAll({
+      where: {
+        group_id: groupIds,
+        joined_date: { [Op.lte]: monthEnd },
+        [Op.or]: [
+          { left_date: null },
+          { left_date: { [Op.gte]: monthStart } },
+        ],
+      },
+      include: [
+        { model: StudentModel, as: 'student', attributes: ['id', 'first_name', 'last_name', 'phone_number', 'password'] },
+        { model: GroupModel, as: 'group', attributes: ['id', 'name', 'monthly_price', 'parity', 'weekdays'] },
+      ],
+    });
+
+    const payments = await this.paymentModel.findAll({
+      where: { group_id: groupIds, month, year, cancelled_at: null },
+    });
+
+    const uniqueGroupIds = [...new Set(groupIds)];
+    const lessonRows = await this.groupLessonModel.findAll({
+      attributes: ['group_id', [Sequelize.fn('COUNT', Sequelize.col('id')), 'count']],
+      where: { group_id: uniqueGroupIds, date: { [Op.gte]: monthStart, [Op.lt]: monthEnd } },
+      group: ['group_id'],
+      raw: true,
+    }) as any[];
+    const totalLessonsMap = new Map<number, number>();
+    for (const row of lessonRows) totalLessonsMap.set(Number(row.group_id), Number(row.count));
+
+    // Join/left sana xaritalari (per student-group)
+    const joinDateMap = new Map<string, Date>();
+    const leftDateMap = new Map<string, Date>();
+    for (const rel of relations) {
+      const key = `${rel.student_id}-${rel.group_id}`;
+      const jd = new Date(rel.joined_date);
+      if (!joinDateMap.has(key) || jd < joinDateMap.get(key)!) joinDateMap.set(key, jd);
+      if (rel.left_date) {
+        const ld = new Date(rel.left_date);
+        if (!leftDateMap.has(key) || ld > leftDateMap.get(key)!) leftDateMap.set(key, ld);
+      }
+    }
+
+    const remainingJoinLessons = new Map<string, number>();
+    const remainingLeftLessons = new Map<string, number>();
+    for (const key of joinDateMap.keys()) {
+      const [sid, gid] = key.split('-');
+      const groupIdNum = Number(gid);
+      const total = totalLessonsMap.get(groupIdNum) || 0;
+      if (total === 0) continue;
+      const jd = joinDateMap.get(key)!;
+      if (Date.UTC(jd.getFullYear(), jd.getMonth(), jd.getDate()) > Date.UTC(year, month - 1, 1)) {
+        const count = await this.groupLessonModel.count({
+          where: { group_id: groupIdNum, date: { [Op.gte]: jd, [Op.lt]: monthEnd } },
+        });
+        remainingJoinLessons.set(key, count);
+      }
+      const ld = leftDateMap.get(key);
+      if (ld && Date.UTC(ld.getFullYear(), ld.getMonth(), ld.getDate()) < monthEnd.getTime()) {
+        const count = await this.groupLessonModel.count({
+          where: { group_id: groupIdNum, date: { [Op.gte]: monthStart, [Op.lt]: ld } },
+        });
+        remainingLeftLessons.set(key, count);
+      }
+    }
+
+    const result = new Map<string, any>();
+    for (const rel of relations) {
+      const relJson = rel.toJSON() as any;
+      const student = relJson.student;
+      const group = relJson.group;
+      if (!student || !group) continue;
+      const key = `${student.id}-${group.id}`;
+      if (result.has(key)) continue;
+
+      const monthlyPrice = Number(group.monthly_price) || 0;
+      const totalLessons = totalLessonsMap.get(Number(group.id)) || 0;
+      let effectivePrice = monthlyPrice;
+      if (totalLessons > 0) {
+        const pricePerLesson = monthlyPrice / totalLessons;
+        const joinCount = remainingJoinLessons.get(key);
+        if (joinCount !== undefined) {
+          effectivePrice = joinCount > 0 ? Math.round(pricePerLesson * joinCount) : 0;
+        }
+        const leftCount = remainingLeftLessons.get(key);
+        if (leftCount !== undefined) {
+          effectivePrice = leftCount > 0 ? Math.min(effectivePrice, Math.round(pricePerLesson * leftCount)) : 0;
+        }
+      }
+
+      const studentPayments = payments.filter(p =>
+        Number(p.student_id) === Number(student.id) && Number(p.group_id) === Number(group.id),
+      );
+      const paidAmount = studentPayments.reduce((sum, p) => sum + Number(p.amount), 0);
+      const latestPayment = studentPayments.length > 0
+        ? studentPayments.reduce((latest, p) =>
+            new Date(p.paid_at || p.created_at) > new Date(latest.paid_at || latest.created_at) ? p : latest,
+          )
+        : null;
+
+      let status = PaymentStatus.UNPAID;
+      if (paidAmount >= effectivePrice && effectivePrice > 0) status = PaymentStatus.PAID;
+      else if (paidAmount > 0) status = PaymentStatus.PARTIAL;
+
+      const debt = Math.max(0, effectivePrice - paidAmount);
+
+      result.set(key, {
+        student: {
+          id: Number(student.id),
+          first_name: student.first_name,
+          last_name: student.last_name,
+          phone_number: student.phone_number,
+          password: (student as any).password,
+        },
+        group: {
+          id: Number(group.id),
+          name: group.name,
+          monthly_price: monthlyPrice,
+          parity: group.parity,
+          weekdays: group.weekdays,
+        },
+        payment: latestPayment ? {
+          id: latestPayment.id,
+          amount: Number(latestPayment.amount),
+          status: latestPayment.status,
+          paid_at: latestPayment.paid_at,
+          payment_type: latestPayment.payment_type,
+          note: latestPayment.note,
+        } : null,
+        status,
+        month,
+        year,
+        monthly_price: monthlyPrice,
+        effective_price: effectivePrice,
+        paid_amount: paidAmount,
+        debt,
+        joined_date: joinDateMap.get(key)?.toISOString().split('T')[0] || null,
+        left_date: leftDateMap.get(key)?.toISOString().split('T')[0] || null,
+      });
+    }
+
+    return result;
+  }
+
+  /**
+   * Barcha o'qituvchilar to'lov hisoboti:
+   * o'qituvchi, guruhlar soni, o'quvchilar soni, to'lagan/to'lamagan/qisman va foiz.
+   */
+  async getPaymentReport(month?: number, year?: number, center_id?: number) {
+    const now = new Date();
+    const m = month || now.getMonth() + 1;
+    const y = year || now.getFullYear();
+
+    const teachers = await this.teacherModel.findAll({
+      where: center_id ? { center_id } : undefined,
+      attributes: ['id', 'first_name', 'last_name', 'phone_number', 'gmail', 'photo', 'teacher_type', 'center_id'],
+      include: [
+        { model: GroupModel, as: 'mainGroups', attributes: ['id', 'name', 'monthly_price', 'parity', 'weekdays', 'teacher_id', 'support_teacher_id'] },
+        { model: GroupModel, as: 'supportGroups', attributes: ['id', 'name', 'monthly_price', 'parity', 'weekdays', 'teacher_id', 'support_teacher_id'] },
+      ],
+      order: [['first_name', 'ASC']],
+    });
+
+    const teacherGroups = new Map<number, any[]>();
+    const allGroupIds: number[] = [];
+    for (const t of teachers) {
+      const gs = [...(t.mainGroups || []), ...(t.supportGroups || [])];
+      teacherGroups.set(Number(t.id), gs);
+      allGroupIds.push(...gs.map(g => Number(g.id)));
+    }
+
+    const statusMap = allGroupIds.length > 0
+      ? await this.computeMonthStatusMap([...new Set(allGroupIds)], m, y)
+      : new Map<string, any>();
+
+    const result = teachers.map((t) => {
+      const groups = teacherGroups.get(Number(t.id)) || [];
+      const groupSet = new Set(groups.map(g => String(g.id)));
+      const entries: any[] = [];
+      for (const [key, val] of statusMap) {
+        const parts = key.split('-');
+        if (groupSet.has(parts[parts.length - 1])) entries.push(val);
+      }
+      const paid = entries.filter(e => e.status === PaymentStatus.PAID).length;
+      const unpaid = entries.filter(e => e.status === PaymentStatus.UNPAID).length;
+      const partial = entries.filter(e => e.status === PaymentStatus.PARTIAL).length;
+      const totalPaid = entries.reduce((sum, e) => sum + Number(e.paid_amount), 0);
+      const totalDebt = entries.reduce((sum, e) => sum + Number(e.debt), 0);
+
+      return {
+        teacher: {
+          id: Number(t.id),
+          first_name: t.first_name,
+          last_name: t.last_name,
+          phone_number: t.phone_number,
+          gmail: t.gmail,
+          photo: t.photo,
+          teacher_type: t.teacher_type,
+        },
+        month: m,
+        year: y,
+        groups_count: groups.length,
+        students_count: entries.length,
+        paid_count: paid,
+        unpaid_count: unpaid,
+        partial_count: partial,
+        paid_percent: entries.length > 0 ? Math.round((paid / entries.length) * 100) : 0,
+        total_paid_amount: totalPaid,
+        total_debt: totalDebt,
+        groups: groups.map(g => ({ id: Number(g.id), name: g.name, monthly_price: Number(g.monthly_price) || 0, parity: g.parity, weekdays: g.weekdays })),
+      };
+    });
+
+    const totalStudents = result.reduce((s, r) => s + r.students_count, 0);
+    const totalPaid = result.reduce((s, r) => s + r.paid_count, 0);
+    const totalUnpaid = result.reduce((s, r) => s + r.unpaid_count, 0);
+    const totalPartial = result.reduce((s, r) => s + r.partial_count, 0);
+
+    return {
+      month: m,
+      year: y,
+      summary: {
+        teachers_count: result.length,
+        students_count: totalStudents,
+        paid_count: totalPaid,
+        unpaid_count: totalUnpaid,
+        partial_count: totalPartial,
+        paid_percent: totalStudents > 0 ? Math.round((totalPaid / totalStudents) * 100) : 0,
+        total_paid_amount: result.reduce((s, r) => s + r.total_paid_amount, 0),
+        total_debt: result.reduce((s, r) => s + r.total_debt, 0),
+      },
+      data: result,
+    };
+  }
+
+  /**
+   * Bitta o'qituvchining barcha o'quvchilarining oylik to'lov hisoboti.
+   * Odamlar jadval: ism-familiya, telefon, guruh, toq/juft kun, vaqt, to'lov, qisman/qarzdorlik.
+   */
+  async getTeacherPaymentDetail(
+    teacherId: number,
+    month?: number,
+    year?: number,
+    group_id?: number,
+    center_id?: number,
+  ) {
+    const now = new Date();
+    const m = month || now.getMonth() + 1;
+    const y = year || now.getFullYear();
+
+    const teacher = await this.teacherModel.findByPk(teacherId, {
+      attributes: ['id', 'first_name', 'last_name', 'phone_number', 'gmail', 'photo', 'teacher_type', 'center_id'],
+    });
+    if (!teacher) throw new NotFoundException(`Teacher with ID ${teacherId} not found`);
+    if (center_id && teacher.center_id && Number(teacher.center_id) !== center_id) {
+      throw new NotFoundException(`Teacher with ID ${teacherId} not found`);
+    }
+
+    const groupWhere: any = {
+      [Op.or]: [
+        { teacher_id: teacherId },
+        { support_teacher_id: teacherId },
+      ],
+    };
+    if (group_id) groupWhere.id = group_id;
+
+    const groups = await this.groupModel.findAll({
+      where: groupWhere,
+      attributes: ['id', 'name', 'monthly_price', 'parity', 'weekdays', 'teacher_id', 'support_teacher_id', 'center_id'],
+    });
+
+    const groupIds = groups.map(g => Number(g.id));
+    const statusMap = groupIds.length > 0
+      ? await this.computeMonthStatusMap(groupIds, m, y)
+      : new Map<string, any>();
+
+    // Har bir guruh uchun dars vaqtini olamiz
+    const lessonTimes = new Map<number, any>();
+    for (const gid of groupIds) {
+      const lesson = await this.groupLessonModel.findOne({
+        where: { group_id: gid },
+        attributes: ['time', 'start_time', 'end_time', 'parity'],
+        order: [['date', 'ASC']],
+      });
+      if (lesson) lessonTimes.set(gid, lesson.toJSON() as any);
+    }
+
+    const groupMap = new Map(groups.map(g => [Number(g.id), g]));
+
+    const rows: any[] = [];
+    for (const [key, val] of statusMap) {
+      const parts = key.split('-');
+      const gid = parts[parts.length - 1];
+      if (!groupMap.has(Number(gid))) continue;
+      const group = groupMap.get(Number(gid))!;
+      const lt = lessonTimes.get(Number(gid));
+      rows.push({
+        ...val,
+        group: {
+          ...val.group,
+          parity: group.parity || lt?.parity || null,
+          weekdays: group.weekdays || null,
+          lesson_time: lt?.start_time || lt?.time || null,
+        },
+      });
+    }
+
+    rows.sort((a, b) => {
+      const an = `${a.student.last_name} ${a.student.first_name}`;
+      const bn = `${b.student.last_name} ${b.student.first_name}`;
+      return an.localeCompare(bn);
+    });
+
+    const paid = rows.filter(r => r.status === PaymentStatus.PAID).length;
+    const unpaid = rows.filter(r => r.status === PaymentStatus.UNPAID).length;
+    const partial = rows.filter(r => r.status === PaymentStatus.PARTIAL).length;
+
+    return {
+      teacher: {
+        id: Number(teacher.id),
+        first_name: teacher.first_name,
+        last_name: teacher.last_name,
+        phone_number: teacher.phone_number,
+        gmail: teacher.gmail,
+        photo: teacher.photo,
+        teacher_type: teacher.teacher_type,
+        center_id: teacher.center_id,
+      },
+      month: m,
+      year: y,
+      groups: groups.map(g => ({ id: Number(g.id), name: g.name, monthly_price: Number(g.monthly_price) || 0 })),
+      summary: {
+        students_count: rows.length,
+        paid_count: paid,
+        unpaid_count: unpaid,
+        partial_count: partial,
+        paid_percent: rows.length > 0 ? Math.round((paid / rows.length) * 100) : 0,
+        total_paid_amount: rows.reduce((s, r) => s + Number(r.paid_amount), 0),
+        total_debt: rows.reduce((s, r) => s + Number(r.debt), 0),
+        total_monthly_price: rows.reduce((s, r) => s + Number(r.monthly_price), 0),
+      },
+      rows,
     };
   }
 

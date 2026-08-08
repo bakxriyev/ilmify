@@ -22,6 +22,12 @@ export class LeadSourceModel extends Model {
   @Column({ type: DataType.BOOLEAN, defaultValue: true })
   is_active: boolean;
 
+  @Column({ type: DataType.TEXT, allowNull: true })
+  comment: string;
+
+  @Column({ type: DataType.TEXT, allowNull: true })
+  courses: string;
+
   @BelongsTo(() => EducationCenterModel)
   center: EducationCenterModel;
 }

@@ -304,6 +304,8 @@ export class TeacherService {
           status: latestPayment.status,
           paid_at: latestPayment.paid_at,
           payment_type: latestPayment.payment_type,
+          cash_amount: latestPayment.cash_amount != null ? Number(latestPayment.cash_amount) : null,
+          card_amount: latestPayment.card_amount != null ? Number(latestPayment.card_amount) : null,
           note: latestPayment.note,
         } : null,
         status,

@@ -62,6 +62,8 @@ import { LeadModule } from './modules/leads/lead.module';
 import { LeadModel } from './modules/leads/entities/lead.entity';
 import { LeadSourceModule } from './modules/lead-sources/lead-source.module';
 import { LeadSourceModel } from './modules/lead-sources/entities/lead-source.entity';
+import { CourseModule } from './modules/courses/course.module';
+import { CourseModel } from './modules/courses/entities/course.entity';
 import { EducationCenterModule } from './modules/education-centers/education-center.module';
 import { EducationCenterModel } from './modules/education-centers/entities/education-center.entity';
 import { CenterBranchModel } from './modules/education-centers/entities/center-branch.entity';
@@ -132,7 +134,7 @@ import { TeacherCommissionsModule } from './modules/teacher-commissions/teacher-
              username: config.get<string>('databaseConfig.user'),
              password: config.get<string>('databaseConfig.password'),
              database: config.get<string>('databaseConfig.dbname'),
-               models: [TariffModel, TeacherModel,LevelModel,AdminModel,UserDeviceModel,GroupLessonModel,RedoIncorrectTaskModel,StudentModel,GroupModel,GroupStudentModel,AttendanceModel,UnitModel,ExerciseModel,TaskModel,StudentAnswerModel,ExerciseResultModel,VocabModel,VocabAnswerModel,VocabResultModel,UnitResultModel,StudentCoinsModel,TeacherCoinLogModel,TaskCoinLogModel,ChatRoomModel,ChatMessageModel,MessageStatusModel,ParentModel,ParentStudentModel,RoomModel,PaymentModel,EducationCenterModel,CenterBranchModel,LeadModel,LeadSourceModel,TelegramSettingsModel,TelegramBotModel,TelegramChatModel,TelegramMessageModel,TelegramTemplateModel,TelegramBroadcastModel,AutoNotificationConfigModel,AutoNotificationLogModel,SmsLogModel,SmsTemplateModel,CenterApplicationModel,AuditLogModel,TeacherAttendanceLocationModel,TeacherAttendanceModel,ExpenseModel,ReceiptModel,ReceiptTemplateModel,PrinterModel,AcademySettingModel,PrinterAgentModel,PrinterJobModel,TeacherCommissionModel,TransferHistoryModel],
+               models: [TariffModel, TeacherModel,LevelModel,AdminModel,UserDeviceModel,GroupLessonModel,RedoIncorrectTaskModel,StudentModel,GroupModel,GroupStudentModel,AttendanceModel,UnitModel,ExerciseModel,TaskModel,StudentAnswerModel,ExerciseResultModel,VocabModel,VocabAnswerModel,VocabResultModel,UnitResultModel,StudentCoinsModel,TeacherCoinLogModel,TaskCoinLogModel,ChatRoomModel,ChatMessageModel,MessageStatusModel,ParentModel,ParentStudentModel,RoomModel,PaymentModel,EducationCenterModel,CenterBranchModel,LeadModel,LeadSourceModel,CourseModel,TelegramSettingsModel,TelegramBotModel,TelegramChatModel,TelegramMessageModel,TelegramTemplateModel,TelegramBroadcastModel,AutoNotificationConfigModel,AutoNotificationLogModel,SmsLogModel,SmsTemplateModel,CenterApplicationModel,AuditLogModel,TeacherAttendanceLocationModel,TeacherAttendanceModel,ExpenseModel,ReceiptModel,ReceiptTemplateModel,PrinterModel,AcademySettingModel,PrinterAgentModel,PrinterJobModel,TeacherCommissionModel,TransferHistoryModel],
              sync: { alter: !isProd },
              synchronize: !isProd,
              logging: isProd ? false : console.log,
@@ -189,6 +191,7 @@ import { TeacherCommissionsModule } from './modules/teacher-commissions/teacher-
     PaymentModule,
     LeadModule,
     LeadSourceModule,
+    CourseModule,
     TariffModule,
     EducationCenterModule,
     TelegramModule,

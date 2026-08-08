@@ -30,9 +30,12 @@ export class LeadSourceController {
       name: source.name,
       platform: source.platform,
       code: source.code,
+      comment: source.comment,
+      courses: source.courses,
       center: source.center ? {
         id: source.center.id,
         name: source.center.name,
+        logo: source.center.logo,
       } : null,
     };
   }

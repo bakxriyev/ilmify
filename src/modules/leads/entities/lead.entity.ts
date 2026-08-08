@@ -33,6 +33,9 @@ export class LeadModel extends Model {
   @Column({ type: DataType.STRING, allowNull: true })
   comment: string;
 
+  @Column({ type: DataType.TEXT, allowNull: true })
+  courses: string;
+
   @Column({ type: DataType.ENUM(...Object.values(LeadStatus)), defaultValue: LeadStatus.NEW })
   status: LeadStatus;
 

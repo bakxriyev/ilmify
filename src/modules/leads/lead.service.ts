@@ -31,6 +31,7 @@ export class LeadService {
       last_name: dto.last_name,
       phone_number: dto.phone_number,
       comment: dto.comment,
+      courses: dto.courses,
       source_id: dto.source_id,
       source_platform: dto.source_platform,
       center_id,

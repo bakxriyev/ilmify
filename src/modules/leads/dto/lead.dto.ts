@@ -6,6 +6,7 @@ export class CreateLeadDto {
   @ApiProperty() last_name: string;
   @ApiProperty() phone_number: string;
   @ApiPropertyOptional() comment?: string;
+  @ApiPropertyOptional() courses?: string;
   @ApiPropertyOptional() source_id?: number;
   @ApiPropertyOptional() source_platform?: string;
 }
@@ -15,6 +16,7 @@ export class CreatePublicLeadDto {
   @ApiProperty() last_name: string;
   @ApiProperty() phone_number: string;
   @ApiPropertyOptional() comment?: string;
+  @ApiPropertyOptional() courses?: string;
   @ApiPropertyOptional() source_id?: number;
   @ApiPropertyOptional() source_platform?: string;
   @ApiPropertyOptional() center_id?: number;

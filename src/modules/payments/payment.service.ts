@@ -965,7 +965,7 @@ export class PaymentService {
       const totalLessonsInMonth = totalLessonsByGroup.get(Number(group.id)) || 0;
       const monthlyPrice = Number(group.monthly_price);
       const relations = await this.groupStudentModel.findAll({
-        where: { group_id: group.id },
+        where: { group_id: group.id, left_date: null },
         attributes: ['student_id', 'joined_date'],
       });
 

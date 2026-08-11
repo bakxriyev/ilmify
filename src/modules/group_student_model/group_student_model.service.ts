@@ -343,6 +343,9 @@ export class GroupStudentService {
     if (isNaN(joinDate.getTime())) {
       throw new BadRequestException("Qo'shilish sanasi noto'g'ri");
     }
+    if (joinDate.getTime() > Date.now()) {
+      throw new BadRequestException("Qo'shilish sanasi kelajak bo'lishi mumkin emas");
+    }
     if (fromGroupId === toGroupId) {
       throw new BadRequestException('Studentlar allaqachon shu guruhda');
     }
@@ -400,8 +403,13 @@ export class GroupStudentService {
           continue;
         }
 
-        // 1. Eski guruhdan chiqarish
-        await relation.update({ left_date: joinDate }, { transaction });
+        // 1. Eski guruhdan chiqarish.
+        // left_date ko'chirish oyidan oldingi oyning oxirgi kuniga qo'yiladi:
+        // shunda eski guruhning ko'chirilgan oy ko'rinishida student umuman ko'rinmaydi
+        // (left_date >= oy boshi sharti bajarilmaydi) va soxta qarzdorlik paydo bo'lmaydi.
+        // To'lovlar esa transfer oyidan boshlab yangi guruhga ko'chiriladi.
+        const exitDate = new Date(joinDate.getFullYear(), joinDate.getMonth(), 0);
+        await relation.update({ left_date: exitDate }, { transaction });
 
         // 2. Yangi guruhga qo'shilgan sana bilan qo'shish
         if (targetRelation) {
@@ -421,7 +429,8 @@ export class GroupStudentService {
           { where: { id: studentId }, transaction },
         );
 
-        // 4. To'lovlarni yangi guruhga ko'chirish (ko'chirilgan oydan boshlab)
+        // 4. To'lovlarni yangi guruhga ko'chirish (ko'chirilgan oydan boshlab).
+        // To'lagan student yangi guruhda ham to'langan, to'lamagan esa to'lanmagan bo'lib qoladi.
         const paymentsToMove = await PaymentModelCtor.findAll({
           where: {
             student_id: studentId,
@@ -435,7 +444,7 @@ export class GroupStudentService {
           transaction,
         });
         for (const payment of paymentsToMove) {
-          const duplicate = await PaymentModelCtor.findOne({
+          const existing = await PaymentModelCtor.findOne({
             where: {
               student_id: studentId,
               group_id: toGroupId,
@@ -445,8 +454,17 @@ export class GroupStudentService {
             },
             transaction,
           });
-          if (duplicate) continue;
-          await payment.update({ group_id: toGroupId }, { transaction });
+          if (!existing) {
+            // To'lov boshqa guruhda yo'q — shunchaki ko'chiramiz (bitta yozuv saqlanadi, ikki marta hisoblanmaydi)
+            await payment.update({ group_id: toGroupId }, { transaction });
+          } else if (existing.status === 'unpaid') {
+            // Yangi guruhda avtomatik yaratilgan UNPAID yozuv bor (cron yoki boshqa yo'l bilan).
+            // To'lagan student qarzdor bo'lib qolmasligi uchun UNPAID yozuv o'chirilib,
+            // haqiqiy to'lov yangi guruhga ko'chiriladi.
+            await existing.destroy({ transaction });
+            await payment.update({ group_id: toGroupId }, { transaction });
+          }
+          // Agar yangi guruhda allaqachon to'langan yozuv bo'lsa — ikkala yozuv ham qoldiriladi (data saqlanadi)
         }
 
         // 5. Ko'chirish tarixiga yozish

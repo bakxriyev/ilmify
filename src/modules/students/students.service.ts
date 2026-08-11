@@ -781,7 +781,13 @@ export class StudentService {
         throw new BadRequestException('Student bu guruhda emas');
       }
 
-      await existingRelation.update({ left_date: new Date() }, { transaction });
+      const joinDate = new Date();
+      // Eski guruhdan chiqarish. left_date ko'chirish oyidan oldingi oyning oxirgi kuniga qo'yiladi:
+      // eski guruhning ko'chirilgan oy ko'rinishida student umuman ko'rinmaydi (soxta qarzdorlik yo'q).
+      // To'lovlar esa shu oydan boshlab yangi guruhga ko'chiriladi, shuning uchun
+      // to'lagan student yangi guruhda ham to'langan bo'lib qoladi.
+      const exitDate = new Date(joinDate.getFullYear(), joinDate.getMonth(), 0);
+      await existingRelation.update({ left_date: exitDate }, { transaction });
 
       const targetRelation = await GroupStudentModel.findOne({
         where: { group_id: to_group_id, student_id },
@@ -791,12 +797,12 @@ export class StudentService {
         if (!targetRelation.left_date) {
           throw new BadRequestException('Student allaqachon bu guruhda');
         }
-        await targetRelation.update({ joined_date: new Date(), left_date: null }, { transaction });
+        await targetRelation.update({ joined_date: joinDate, left_date: null }, { transaction });
       } else {
         await GroupStudentModel.create({
           group_id: to_group_id,
           student_id,
-          joined_date: new Date(),
+          joined_date: joinDate,
         }, { transaction });
       }
 
@@ -804,6 +810,42 @@ export class StudentService {
         { group_id: to_group_id },
         { where: { id: student_id }, transaction },
       );
+
+      // To'lovlarni yangi guruhga ko'chirish (ko'chirilgan oydan boshlab).
+      // To'lagan student yangi guruhda ham to'langan, to'lamagan esa to'lanmagan bo'lib qoladi.
+      const transferMonth = joinDate.getMonth() + 1;
+      const transferYear = joinDate.getFullYear();
+      const paymentsToMove = await PaymentModel.findAll({
+        where: {
+          student_id,
+          group_id: from_group_id,
+          cancelled_at: null,
+          [Op.or]: [
+            { year: { [Op.gt]: transferYear } },
+            { year: transferYear, month: { [Op.gte]: transferMonth } },
+          ],
+        },
+        transaction,
+      });
+      for (const payment of paymentsToMove) {
+        const existing = await PaymentModel.findOne({
+          where: {
+            student_id,
+            group_id: to_group_id,
+            month: payment.month,
+            year: payment.year,
+            cancelled_at: null,
+          },
+          transaction,
+        });
+        if (!existing) {
+          await payment.update({ group_id: to_group_id }, { transaction });
+        } else if (existing.status === 'unpaid') {
+          // Avtomatik UNPAID yozuv o'chirilib, haqiqiy to'lov ko'chiriladi
+          await existing.destroy({ transaction });
+          await payment.update({ group_id: to_group_id }, { transaction });
+        }
+      }
 
       await TransferHistoryModel.create({
         student_id,

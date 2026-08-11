@@ -521,6 +521,10 @@ export class PaymentService {
 
     const overdueDays = Math.max(0, Math.floor((now.getTime() - monthStart.getTime()) / (1000 * 60 * 60 * 24)));
 
+    // O'tgan oylarda dars o'tkazilmagan guruh o'quvchilari hisobotga kirmaydi
+    // (students-overview sahifasi bilan bir xil tartib)
+    const reportStudents = totalLessonsInMonth === 0 && !isCurrentMonth ? [] : students;
+
     const studentsNeedingJoinProration = students.filter(s => {
       if (totalLessonsInMonth === 0) return false;
       const joinDate = joinDateMap.get(Number(s.id));
@@ -557,13 +561,21 @@ export class PaymentService {
       }
     }
 
-    const result = students.map((s) => {
-      const payment = payments.find(p => Number(p.student_id) === Number(s.id));
-      const status = payment?.status || PaymentStatus.UNPAID;
-      const paidAmount = payment && payment.status === PaymentStatus.PAID ? Number(payment.amount) : 0;
+    const result = reportStudents.map((s) => {
+      const studentPayments = payments.filter(p => Number(p.student_id) === Number(s.id));
+      // Faqat haqiqiy to'langan to'lovlar hisobga olinadi (UNPAID avto-yozuvlar emas)
+      const settledPayments = studentPayments.filter(p =>
+        p.status === PaymentStatus.PAID || p.status === PaymentStatus.PARTIAL,
+      );
+      const paidAmount = settledPayments.reduce((sum, p) => sum + Number(p.amount), 0);
+      const payment = settledPayments.length > 0
+        ? settledPayments.reduce((latest, p) =>
+            new Date(p.paid_at || p.created_at) > new Date(latest.paid_at || latest.created_at) ? p : latest,
+          )
+        : null;
 
       let effectivePrice = monthlyPrice;
-      if (totalLessonsInMonth > 0 && status !== PaymentStatus.PAID) {
+      if (totalLessonsInMonth > 0) {
         const joinDate = joinDateMap.get(Number(s.id));
         if (joinDate && Date.UTC(joinDate.getFullYear(), joinDate.getMonth(), joinDate.getDate()) > Date.UTC(targetYear, targetMonth - 1, 1)) {
           const remainingLessons = remainingLessonsMap.get(Number(s.id)) || 0;
@@ -584,7 +596,11 @@ export class PaymentService {
         }
       }
 
-      const debt = status === PaymentStatus.PAID ? 0 : Math.max(0, effectivePrice - paidAmount);
+      let status = PaymentStatus.UNPAID;
+      if (paidAmount >= effectivePrice && effectivePrice > 0) status = PaymentStatus.PAID;
+      else if (paidAmount > 0) status = PaymentStatus.PARTIAL;
+
+      const debt = Math.max(0, effectivePrice - paidAmount);
 
       const paymentType = payment?.payment_type || null;
 
@@ -1192,11 +1208,20 @@ export class PaymentService {
         const lessonKey = `${groupId}-${year}-${month}`;
         const totalLessons = lessonCountByGroupMonth.get(lessonKey) || 0;
 
-        const payment = allPayments.find(p =>
+        const monthPayments = allPayments.filter(p =>
           Number(p.month) === month &&
           Number(p.year) === year &&
           Number(p.group_id) === groupId
         );
+        // Faqat haqiqiy to'langan to'lovlar hisobga olinadi (UNPAID avto-yozuvlar emas)
+        const settledMonthPayments = monthPayments.filter(p =>
+          p.status === PaymentStatus.PAID || p.status === PaymentStatus.PARTIAL,
+        );
+        const payment = settledMonthPayments.length > 0
+          ? settledMonthPayments.reduce((latest, p) =>
+              new Date(p.paid_at || p.created_at) > new Date(latest.paid_at || latest.created_at) ? p : latest,
+            )
+          : null;
 
         if (totalLessons === 0 && !payment) {
           currentDate = new Date(year, month, 1);
@@ -1231,9 +1256,9 @@ export class PaymentService {
         const paymentType = payment?.payment_type || null;
 
         if (payment) {
-          const paidAmount = Number(payment.amount);
-          const isPaid = payment.status === PaymentStatus.PAID;
-          if (isPaid && paidAmount >= effectivePrice && effectivePrice > 0) {
+          const paidAmount = settledMonthPayments.reduce((sum, p) => sum + Number(p.amount), 0);
+          const isPaid = paidAmount >= effectivePrice && effectivePrice > 0;
+          if (isPaid) {
             paidPayments.push({
               id: payment.id, month, year,
               group_id: groupId, group_name: group.name,
@@ -1241,7 +1266,7 @@ export class PaymentService {
               paid_at: payment.paid_at,
               payment_type: paymentType,
             });
-          } else if (isPaid && paidAmount > 0) {
+          } else if (paidAmount > 0) {
             paidPayments.push({
               id: payment.id, month, year,
               group_id: groupId, group_name: group.name,

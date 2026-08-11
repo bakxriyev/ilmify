@@ -254,6 +254,14 @@ export class TeacherService {
 
       const monthlyPrice = Number(group.monthly_price) || 0;
       const totalLessons = totalLessonsMap.get(Number(group.id)) || 0;
+
+      // O'tgan oylarda dars o'tkazilmagan guruh o'quvchilari hisobotga kirmaydi
+      // (payments sahifasidagi students-overview bilan bir xil tartib)
+      const nowForLessonCheck = new Date();
+      const isCurrentMonthForLessonCheck =
+        month === nowForLessonCheck.getMonth() + 1 && year === nowForLessonCheck.getFullYear();
+      if (totalLessons === 0 && !isCurrentMonthForLessonCheck) continue;
+
       let effectivePrice = monthlyPrice;
       if (totalLessons > 0) {
         const pricePerLesson = monthlyPrice / totalLessons;
@@ -270,9 +278,14 @@ export class TeacherService {
       const studentPayments = payments.filter(p =>
         Number(p.student_id) === Number(student.id) && Number(p.group_id) === Number(group.id),
       );
-      const paidAmount = studentPayments.reduce((sum, p) => sum + Number(p.amount), 0);
-      const latestPayment = studentPayments.length > 0
-        ? studentPayments.reduce((latest, p) =>
+      // Faqat haqiqiy to'langan to'lovlar hisobga olinadi.
+      // UNPAID yozuvlar (cron orqali avtomatik yaratilgan) to'langan summaga qo'shilmasligi kerak.
+      const settledPayments = studentPayments.filter(p =>
+        p.status === PaymentStatus.PAID || p.status === PaymentStatus.PARTIAL,
+      );
+      const paidAmount = settledPayments.reduce((sum, p) => sum + Number(p.amount), 0);
+      const latestPayment = settledPayments.length > 0
+        ? settledPayments.reduce((latest, p) =>
             new Date(p.paid_at || p.created_at) > new Date(latest.paid_at || latest.created_at) ? p : latest,
           )
         : null;

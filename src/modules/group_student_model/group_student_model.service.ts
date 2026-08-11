@@ -322,4 +322,157 @@ export class GroupStudentService {
     );
     return { updated };
   }
+
+  /**
+   * Guruhdagi barcha faol studentlarni boshqa guruhga ko'chirish.
+   * - Eski guruhdan chiqariladi (left_date = qo'shilish sanasi)
+   * - Yangi guruhga kiritilgan sana bilan qo'shiladi
+   * - Ko'chirilgan oydan boshlab to'lovlar ham yangi guruhga ko'chiriladi
+   *   (shuning uchun iyulda to'lagan student iyulda ko'chirilsa ham to'langan bo'lib qoladi)
+   */
+  async transferGroupStudents(
+    fromGroupId: number,
+    toGroupId: number,
+    joinedDate: string,
+    user?: any,
+  ) {
+    if (!joinedDate) {
+      throw new BadRequestException("Qo'shilish sanasi kiritilishi shart");
+    }
+    const joinDate = new Date(joinedDate);
+    if (isNaN(joinDate.getTime())) {
+      throw new BadRequestException("Qo'shilish sanasi noto'g'ri");
+    }
+    if (fromGroupId === toGroupId) {
+      throw new BadRequestException('Studentlar allaqachon shu guruhda');
+    }
+
+    const GroupModelCtor = this.sequelize.model('GroupModel') as any;
+    const StudentModelCtor = this.sequelize.model('StudentModel') as any;
+    const PaymentModelCtor = this.sequelize.model('PaymentModel') as any;
+    const TransferHistoryModelCtor = this.sequelize.model('TransferHistoryModel') as any;
+
+    const fromGroup = await GroupModelCtor.findByPk(fromGroupId);
+    if (!fromGroup) throw new NotFoundException('Hozirgi guruh topilmadi');
+    const toGroup = await GroupModelCtor.findByPk(toGroupId);
+    if (!toGroup) throw new NotFoundException('Yangi guruh topilmadi');
+
+    const activeRelations = await this.groupStudentModel.findAll({
+      where: { group_id: fromGroupId, left_date: null },
+    });
+    if (activeRelations.length === 0) {
+      return {
+        message: "Ko'chiriladigan faol studentlar topilmadi",
+        transferred: 0,
+        skipped: 0,
+        conflicts: [],
+        from_group: fromGroup.name,
+        to_group: toGroup.name,
+      };
+    }
+
+    const transferMonth = joinDate.getMonth() + 1;
+    const transferYear = joinDate.getFullYear();
+    const conflicts: { student_id: number; student_name: string; reason: string }[] = [];
+    let transferred = 0;
+
+    await this.sequelize.transaction(async (transaction) => {
+      for (const relation of activeRelations) {
+        const studentId = Number(relation.student_id);
+        const student = await StudentModelCtor.findByPk(studentId, {
+          attributes: ['id', 'first_name', 'last_name'],
+          transaction,
+        });
+        const studentName = student
+          ? `${student.first_name} ${student.last_name}`.trim()
+          : `ID:${studentId}`;
+
+        const targetRelation = await this.groupStudentModel.findOne({
+          where: { group_id: toGroupId, student_id: studentId },
+          transaction,
+        });
+        if (targetRelation && !targetRelation.left_date) {
+          conflicts.push({
+            student_id: studentId,
+            student_name: studentName,
+            reason: 'Student allaqachon bu guruhda',
+          });
+          continue;
+        }
+
+        // 1. Eski guruhdan chiqarish
+        await relation.update({ left_date: joinDate }, { transaction });
+
+        // 2. Yangi guruhga qo'shilgan sana bilan qo'shish
+        if (targetRelation) {
+          await targetRelation.update({ joined_date: joinDate, left_date: null }, { transaction });
+        } else {
+          await this.groupStudentModel.create({
+            group_id: toGroupId,
+            student_id: studentId,
+            joined_date: joinDate,
+            is_trial: relation.is_trial || false,
+          }, { transaction });
+        }
+
+        // 3. Studentning asosiy guruhini yangilash
+        await StudentModelCtor.update(
+          { group_id: toGroupId },
+          { where: { id: studentId }, transaction },
+        );
+
+        // 4. To'lovlarni yangi guruhga ko'chirish (ko'chirilgan oydan boshlab)
+        const paymentsToMove = await PaymentModelCtor.findAll({
+          where: {
+            student_id: studentId,
+            group_id: fromGroupId,
+            cancelled_at: null,
+            [Op.or]: [
+              { year: { [Op.gt]: transferYear } },
+              { year: transferYear, month: { [Op.gte]: transferMonth } },
+            ],
+          },
+          transaction,
+        });
+        for (const payment of paymentsToMove) {
+          const duplicate = await PaymentModelCtor.findOne({
+            where: {
+              student_id: studentId,
+              group_id: toGroupId,
+              month: payment.month,
+              year: payment.year,
+              cancelled_at: null,
+            },
+            transaction,
+          });
+          if (duplicate) continue;
+          await payment.update({ group_id: toGroupId }, { transaction });
+        }
+
+        // 5. Ko'chirish tarixiga yozish
+        await TransferHistoryModelCtor.create({
+          student_id: studentId,
+          from_group_id: fromGroupId,
+          to_group_id: toGroupId,
+          from_group_name: fromGroup.name,
+          to_group_name: toGroup.name,
+          transferred_by: user?.id || user?.sub || null,
+          transferred_by_name: user?.full_name || user?.name || null,
+          center_id: fromGroup.center_id || null,
+          transferred_at: new Date(),
+        }, { transaction });
+
+        transferred++;
+      }
+    });
+
+    return {
+      message: `${transferred} ta student "${fromGroup.name}" guruhidan "${toGroup.name}" guruhiga muvaffaqiyatli ko'chirildi`,
+      transferred,
+      skipped: conflicts.length,
+      conflicts,
+      from_group: fromGroup.name,
+      to_group: toGroup.name,
+    };
+  }
 }

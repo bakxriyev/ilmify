@@ -8,6 +8,7 @@ import {
   Delete,
   Query,
   ParseIntPipe,
+  Req,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
 import { GroupStudentService } from './group_student_model.service';
@@ -129,6 +130,25 @@ bulkAddStudents(
     @Body() body: { studentIds: number[] },
   ) {
     return this.groupStudentService.bulkRemoveStudentsFromGroup(groupId, body.studentIds);
+  }
+
+  @Post('group/:groupId/transfer-all')
+  @ApiOperation({ summary: "Guruhdagi barcha faol studentlarni boshqa guruhga ko'chirish (to'lovlar bilan)" })
+  @ApiResponse({ status: 200, description: 'Studentlar ko\'chirildi' })
+  transferAllStudents(
+    @Param('groupId', ParseIntPipe) groupId: number,
+    @Body() body: { to_group_id: number; joined_date: string },
+    @Req() req?: any,
+  ) {
+    return this.groupStudentService.transferGroupStudents(
+      groupId,
+      body.to_group_id,
+      body.joined_date,
+      {
+        id: req?.user?.id || req?.user?.sub,
+        full_name: req?.user?.full_name || req?.user?.name,
+      },
+    );
   }
 
   @Patch('group/:groupId/bulk-join-date')

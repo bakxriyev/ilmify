@@ -1,3 +1,4 @@
+import { SuperAdminOnly } from '../../common/public.decorator';
 import { Controller, Get, Post, Body, Patch, Param, Delete, Query, Req, Res } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiQuery, ApiParam } from '@nestjs/swagger';
 import { Response } from 'express';
@@ -150,6 +151,7 @@ export class PaymentController {
     return this.service.remove(Number(id), user);
   }
 
+  @SuperAdminOnly()
   @Delete('all/by-center/:center_id')
   @ApiOperation({ summary: "Center ID bo'yicha barcha to'lovlarni o'chirish" })
   @ApiParam({ name: 'center_id', required: true, description: "Education Center ID", example: 1 })

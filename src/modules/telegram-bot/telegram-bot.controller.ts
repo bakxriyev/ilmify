@@ -1,3 +1,4 @@
+import { AllowService } from '../../common/public.decorator';
 import { Controller, Get, Put, Post, Delete, Param, Body, Query } from '@nestjs/common';
 import { TelegramBotService } from './telegram-bot.service';
 import { BotManagerService } from './bot-manager.service';
@@ -9,68 +10,81 @@ export class TelegramBotController {
     private readonly botManager: BotManagerService,
   ) {}
 
+  @AllowService()
   @Get('active-configs')
   async getActiveConfigs() {
     return this.service.getActiveConfigs();
   }
 
+  @AllowService()
   @Post(':centerId/incoming')
   async incomingMessage(@Param('centerId') centerId: string, @Body() body: any) {
     return this.service.handleIncomingMessage(Number(centerId), body);
   }
 
+  @AllowService()
   @Post(':centerId/contact-admin')
   async contactAdmin(@Param('centerId') centerId: string, @Body() body: any) {
     return this.service.contactAdmin(Number(centerId), body.chat_id, body.text);
   }
 
   // ─── Auth ────────────────────────────────────────────────
+  @AllowService()
   @Get(':centerId/chat-status/:chatId')
   async getChatStatus(@Param('centerId') centerId: string, @Param('chatId') chatId: string) {
     return this.service.getChatStatus(Number(centerId), Number(chatId));
   }
 
+  @AllowService()
   @Post(':centerId/check-phone')
   async checkPhone(@Param('centerId') centerId: string, @Body() body: any) {
     return this.service.checkPhone(Number(centerId), body.phone);
   }
 
+  @AllowService()
   @Post(':centerId/verify-password')
   async verifyPassword(@Param('centerId') centerId: string, @Body() body: any) {
     return this.service.verifyPassword(Number(centerId), body.phone, body.password);
   }
 
+  @AllowService()
   @Post(':centerId/link-student')
   async linkStudent(@Param('centerId') centerId: string, @Body() body: any) {
     return this.service.linkStudent(Number(centerId), body);
   }
 
   // ─── Bot Student Info ────────────────────────────────────
+  @AllowService()
   @Get(':centerId/student-profile/:studentId')
   async getStudentProfile(@Param('centerId') centerId: string, @Param('studentId') studentId: string) {
     return this.service.getStudentProfile(Number(centerId), Number(studentId));
   }
 
+  @AllowService()
   @Get(':centerId/student-attendance/:studentId')
   async getStudentAttendance(@Param('centerId') centerId: string, @Param('studentId') studentId: string) {
     return this.service.getStudentAttendance(Number(centerId), Number(studentId));
   }
 
+  @AllowService()
   @Get(':centerId/student-payments/:studentId')
   async getStudentPayments(@Param('centerId') centerId: string, @Param('studentId') studentId: string) {
     return this.service.getStudentPayments(Number(centerId), Number(studentId));
   }
 
+  @AllowService()
   @Get(':centerId/student-groups/:studentId')
   async getStudentGroups(@Param('centerId') centerId: string, @Param('studentId') studentId: string) {
     return this.service.getStudentGroups(Number(centerId), Number(studentId));
   }
 
+  @AllowService()
   @Get(':centerId/student-grades/:studentId')
   async getStudentGrades(@Param('centerId') centerId: string, @Param('studentId') studentId: string) {
     return this.service.getStudentGrades(Number(centerId), Number(studentId));
   }
 
+  @AllowService()
   @Get(':centerId/group-schedule/:groupId')
   async getGroupSchedule(@Param('centerId') centerId: string, @Param('groupId') groupId: string) {
     return this.service.getGroupSchedule(Number(centerId), Number(groupId));

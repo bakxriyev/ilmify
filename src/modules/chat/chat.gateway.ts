@@ -1,3 +1,4 @@
+import { jwtSecret } from '../../config/secrets';
 import {
   WebSocketGateway,
   WebSocketServer,
@@ -42,9 +43,7 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
   private verifyToken(token: string): any {
     const secrets = [
-      "secret123",
-      process.env.JWT_SECRET || "secret123",
-      process.env.JWT_ACCESS_SECRET || "kamron",
+      jwtSecret(),
     ].filter(Boolean);
 
     for (const secret of secrets) {

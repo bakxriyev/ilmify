@@ -1,3 +1,4 @@
+import { Public, SuperAdminOnly } from '../../common/public.decorator';
 import { Controller, Get, Post, Put, Body, Patch, Param, Delete, UseInterceptors, UploadedFile, Req, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { diskStorage } from 'multer';
@@ -24,18 +25,21 @@ export class EducationCenterController {
     return { active: true };
   }
 
+  @SuperAdminOnly()
   @Post()
   @ApiOperation({ summary: 'Yangi o\'quv markaz yaratish' })
   create(@Body() dto: CreateEducationCenterDto) {
     return this.service.create(dto);
   }
 
+  @SuperAdminOnly()
   @Get()
   @ApiOperation({ summary: 'Barcha markazlar' })
   findAll() {
     return this.service.findAll();
   }
 
+  @SuperAdminOnly()
   @Get('stats')
   @ApiOperation({ summary: 'Markazlar statistikasi' })
   getStats() {
@@ -51,6 +55,7 @@ export class EducationCenterController {
     return { token };
   }
 
+  @Public()
   @Get('by-token/:token')
   @ApiOperation({ summary: 'Token orqali markazni topish (public)' })
   findByToken(@Param('token') token: string) {
@@ -128,12 +133,14 @@ export class EducationCenterController {
     return this.service.update(Number(id), dto);
   }
 
+  @SuperAdminOnly()
   @Delete(':id')
   @ApiOperation({ summary: 'Markazni o\'chirish' })
   remove(@Param('id') id: string) {
     return this.service.remove(Number(id));
   }
 
+  @SuperAdminOnly()
   @Patch(':id/server-cost')
   @ApiOperation({ summary: 'Server xarajatini yangilash' })
   updateServerCost(@Param('id') id: string, @Body('cost') cost: number) {

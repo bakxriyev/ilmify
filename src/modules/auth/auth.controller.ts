@@ -1,3 +1,4 @@
+import { Public } from '../../common/public.decorator';
 import {
   Controller,
   Post,
@@ -30,6 +31,7 @@ export class AuthController {
   /**
    * LOGIN - HAR SAFAR yangi device yaratiladi
    */
+  @Public()
   @Post('login')
   @ApiOperation({ summary: 'Student login - har safar yangi device yaratiladi' })
   @ApiResponse({
@@ -74,6 +76,7 @@ export class AuthController {
   /**
    * REFRESH TOKEN
    */
+  @Public()
   @Post('refresh')
   @ApiOperation({ summary: 'Refresh access token' })
   @ApiResponse({
@@ -184,6 +187,7 @@ export class AuthController {
   /**
    * FORGOT PASSWORD
    */
+  @Public()
   @Post('forgot-password')
   @ApiOperation({ summary: 'Request password reset code' })
   @ApiResponse({
@@ -202,6 +206,7 @@ export class AuthController {
   /**
    * RESET PASSWORD
    */
+  @Public()
   @Post('reset-password')
   @ApiOperation({ summary: 'Reset password with code' })
   @ApiResponse({

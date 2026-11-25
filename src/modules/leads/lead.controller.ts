@@ -1,3 +1,4 @@
+import { Public } from '../../common/public.decorator';
 import { Controller, Get, Post, Body, Patch, Param, Delete, Query, Req, BadRequestException } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiQuery } from '@nestjs/swagger';
 import { LeadService } from './lead.service';
@@ -22,6 +23,7 @@ export class LeadController {
     return this.service.create(dto, Number(center_id));
   }
 
+  @Public()
   @Post('public')
   @ApiOperation({ summary: 'Yangi lead yaratish (public landing page, auth kerak emas). Token, source yoki center_id beriladi' })
   async createPublic(@Body() dto: CreatePublicLeadDto) {
@@ -41,6 +43,7 @@ export class LeadController {
     return this.service.createPublic(dto, Number(center_id));
   }
 
+  @Public()
   @Get('public/center/:token')
   @ApiOperation({ summary: 'Token orqali markaz ma\'lumotlarini olish (public)' })
   async getCenterByToken(@Param('token') token: string) {

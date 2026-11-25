@@ -1,3 +1,4 @@
+import { jwtSecret } from '../../config/secrets';
 // auth.module.ts
 import { Module } from '@nestjs/common';
 import { JwtModule, JwtService } from '@nestjs/jwt';
@@ -15,9 +16,8 @@ import { UserDeviceModel } from '../user_device/entities/user_device.entity';
 @Module({
   imports: [
     SequelizeModule.forFeature([StudentModel,UserDeviceModel]),MailModule,RedisModule,
-    JwtModule.register({
-      secret:  'secret123',
-      signOptions: { expiresIn: '1d' }
+    JwtModule.registerAsync({
+      useFactory: () => ({ secret: jwtSecret(), signOptions: { expiresIn: '1d' } }),
     }),
   ],
   providers: [AuthService, JwtAuthGuard],

@@ -9,7 +9,7 @@ import { GroupLessonModel } from '../group-lesson/entities/group-lesson.entity';
 import { StudentModel } from '../students/model/student.entity';
 import { GroupModel } from '../groups/model/group.entity';
 import { GroupStudentModel } from '../group_student_model';
-import { Op } from 'sequelize';
+import { Op, QueryTypes } from 'sequelize';
 import { MarkLessonAttendanceDto } from './dto/mark-attendance.dto';
 
 @Injectable()
@@ -35,6 +35,51 @@ export class AttendanceService {
     const d = new Date(date);
     d.setUTCHours(0, 0, 0, 0);
     return d;
+  }
+
+  /*
+  BUGUNGI HOLAT: markazdagi barcha guruhlar uchun bitta so'rov.
+  Faqat shu kuni darsi bor guruhlar qaytadi; qolganlari "no_lessons".
+  Mantiq eski frontend hisobi bilan bir xil: shu kungi darslar bo'yicha davomat
+  yozuvlari soni guruhning (probniy bo'lmagan) studentlari soni bilan solishtiriladi.
+  */
+  async todayStatus(date: string, center_id?: number) {
+    const start = this.normalizeDate(date || new Date().toISOString());
+    if (isNaN(start.getTime())) throw new BadRequestException("Sana noto'g'ri");
+    const end = new Date(start.getTime() + 24 * 60 * 60 * 1000);
+
+    const rows: Array<{ group_id: string; students: string; marked: string }> =
+      await this.groupRepo.sequelize!.query(
+        `
+        SELECT g.id AS group_id,
+               (SELECT COUNT(*) FROM group_students gs
+                 WHERE gs.group_id = g.id AND gs.is_trial = false) AS students,
+               (SELECT COUNT(*) FROM attendances a
+                 WHERE a.lesson_id IN (
+                   SELECT l.id FROM group_lessons l
+                    WHERE l.group_id = g.id AND l.date >= :start AND l.date < :end
+                 )) AS marked
+          FROM groups g
+         WHERE (CAST(:center AS BIGINT) IS NULL OR g.center_id = CAST(:center AS BIGINT))
+           AND EXISTS (
+             SELECT 1 FROM group_lessons l
+              WHERE l.group_id = g.id AND l.date >= :start AND l.date < :end
+           )
+        `,
+        {
+          replacements: { start, end, center: center_id || null },
+          type: QueryTypes.SELECT,
+        },
+      );
+
+    const status: Record<string, 'marked' | 'partial' | 'unmarked'> = {};
+    for (const r of rows) {
+      const students = Number(r.students) || 0;
+      const marked = Number(r.marked) || 0;
+      status[String(r.group_id)] =
+        marked === 0 ? 'unmarked' : students > 0 && marked < students ? 'partial' : 'marked';
+    }
+    return status;
   }
 
   /*

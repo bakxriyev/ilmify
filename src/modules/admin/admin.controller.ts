@@ -1,3 +1,5 @@
+import { Public } from '../../common/public.decorator';
+import { jwtSecret } from '../../config/secrets';
 import {
   Controller,
   Get,
@@ -35,7 +37,7 @@ export class AdminController {
     if (!authHeader) throw new UnauthorizedException('Token topilmadi');
     const [type, token] = authHeader.split(' ');
     if (type !== 'Bearer' || !token) throw new UnauthorizedException('Noto\'g\'ri token format');
-    const secrets = ['secret123', process.env.JWT_SECRET || 'secret123', process.env.JWT_ACCESS_SECRET || 'kamron'].filter(Boolean);
+    const secrets = [jwtSecret()];
     for (const secret of secrets) {
       try { return jwt.verify(token, secret) as any; } catch {}
     }
@@ -44,12 +46,14 @@ export class AdminController {
 
   // POST /admin/login/phone - Phone number va password orqali login
   @ApiOperation({ summary: 'Login with phone number and password' })
+  @Public()
   @Post('login/phone')
   loginWithPhone(@Body() phoneLoginDto: PhoneLoginDto) {
     return this.adminService.loginWithPhone(phoneLoginDto);
   }
 
   @ApiOperation({ summary: 'Birinchi super adminni yaratish (faqat 1 marta)' })
+  @Public()
   @Post('setup-super-admin')
   setupSuperAdmin(@Body() dto: CreateAdminDto) {
     return this.adminService.setupSuperAdmin(dto);
@@ -57,6 +61,7 @@ export class AdminController {
 
   // POST /admin/refresh-token - Refresh token orqali yangi token olish
   @ApiOperation({ summary: 'Refresh access token' })
+  @Public()
   @Post('refresh-token')
   refreshToken(@Body() refreshTokenDto: RefreshTokenDto) {
     return this.adminService.refreshToken(refreshTokenDto.refresh_token);

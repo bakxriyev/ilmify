@@ -21,9 +21,13 @@
     "migration:generate": "sequelize-cli migration:generate",
     "migration:create": "sequelize-cli migration:create",
     "migration:run": "sequelize-cli db:migrate",
-    "migration:undo": "sequelize-cli db:migrate:undo"
+    "migration:undo": "sequelize-cli db:migrate:undo",
+    "seed:demo": "node scripts/seed-demo.js",
+    "seed:demo:reset": "node scripts/seed-demo.js --reset",
+    "seed:demo:remove": "node scripts/seed-demo.js --remove"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.14.0",
     "@nestjs/common": "^10.0.0",
     "@nestjs/config": "^4.0.2",
     "@nestjs/core": "^10.0.0",

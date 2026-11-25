@@ -1,3 +1,4 @@
+import { jwtSecret } from '../config/secrets';
 import { Injectable, CanActivate, ExecutionContext, UnauthorizedException } from '@nestjs/common';
 import * as jwt from 'jsonwebtoken';
 import { Request } from 'express';
@@ -18,9 +19,7 @@ export class JwtAuthGuard implements CanActivate {
     }
 
     const secrets = [
-      'secret123',
-      process.env.JWT_SECRET || 'secret123',
-      process.env.JWT_ACCESS_SECRET || 'kamron',
+      jwtSecret(),
     ].filter(Boolean);
 
     for (const secret of secrets) {

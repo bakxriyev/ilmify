@@ -1,3 +1,4 @@
+import { jwtSecret } from '../../config/secrets';
 import { Injectable, NotFoundException, ConflictException, UnauthorizedException, Inject, ForbiddenException, BadRequestException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/sequelize';
 import { JwtService } from '@nestjs/jwt';
@@ -83,7 +84,7 @@ export class AdminService {
     };
 
     const access_token = this.jwtService.sign(payload, {
-      secret: process.env.JWT_SECRET || 'your-secret-key',
+      secret: jwtSecret(),
       expiresIn: '7d',
     });
 

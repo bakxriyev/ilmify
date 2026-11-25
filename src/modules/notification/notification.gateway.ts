@@ -1,3 +1,4 @@
+import { jwtSecret } from '../../config/secrets';
 import { WebSocketGateway, WebSocketServer, OnGatewayConnection, OnGatewayDisconnect, OnGatewayInit } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
 import * as jwt from 'jsonwebtoken';
@@ -21,9 +22,7 @@ export class NotificationGateway implements OnGatewayInit, OnGatewayConnection, 
 
     if (token) {
       const secrets = [
-        process.env.JWT_SECRET || 'your-secret-key',
-        'secret123',
-        process.env.JWT_ACCESS_SECRET || 'kamron',
+        jwtSecret(),
       ].filter(Boolean);
 
       let verified = false;

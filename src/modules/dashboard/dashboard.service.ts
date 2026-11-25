@@ -52,11 +52,12 @@ export class DashboardService {
     }
 
     const lessonWhere: any = {};
-    if (groupIds.length) lessonWhere.group_id = groupIds;
+    // A center with no groups must count nothing, not fall through to every center.
+    if (center_id) lessonWhere.group_id = groupIds;
     const totalLessons = await this.lessonModel.count({ where: lessonWhere });
 
     const attendanceWhere: any = {};
-    if (groupIds.length) attendanceWhere.group_id = groupIds;
+    if (center_id) attendanceWhere.group_id = groupIds;
     const [totalAttendance, presentAttendance] = await Promise.all([
       this.attendanceModel.count({ where: attendanceWhere }),
       this.attendanceModel.count({ where: { ...attendanceWhere, is_present: true } }),
@@ -64,7 +65,7 @@ export class DashboardService {
     const attendanceRate = totalAttendance > 0 ? Math.round((presentAttendance / totalAttendance) * 100) : 0;
 
     const lessonGroupsWhere: any = {};
-    if (groupIds.length) lessonGroupsWhere.group_id = groupIds;
+    if (center_id) lessonGroupsWhere.group_id = groupIds;
     const lessonGroups = await this.lessonModel.findAll({
       attributes: ['group_id'],
       where: lessonGroupsWhere,
@@ -327,7 +328,9 @@ export class DashboardService {
     const twelveMonthsAgo = new Date(now.getFullYear(), now.getMonth() - 11, 1);
 
     let monthAttendance: any[];
-    if (allGroupIds.length > 0) {
+    if (center_id && allGroupIds.length === 0) {
+      monthAttendance = []; // no groups yet: nothing to show, never another center's data
+    } else if (center_id) {
       monthAttendance = await this.sequelize.query(`
         SELECT
           DATE_TRUNC('month', "date") as month,

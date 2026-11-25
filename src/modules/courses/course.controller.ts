@@ -1,3 +1,4 @@
+import { Public } from '../../common/public.decorator';
 import { Controller, Get, Post, Patch, Delete, Body, Param, Req, NotFoundException } from '@nestjs/common';
 import { ApiTags, ApiOperation } from '@nestjs/swagger';
 import { CourseService } from './course.service';
@@ -18,6 +19,7 @@ export class CourseController {
     return this.service.findAll(req?.center_id);
   }
 
+  @Public()
   @Get('public/center/:token')
   @ApiOperation({ summary: 'Token orqali markaz kurslari (public, auth kerak emas)' })
   async findByCenterToken(@Param('token') token: string) {

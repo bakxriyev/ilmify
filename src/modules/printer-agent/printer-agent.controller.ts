@@ -1,3 +1,4 @@
+import { Public } from '../../common/public.decorator';
 import {
   Controller, Get, Post, Patch, Delete, Body, Param, Query, Req,
   Res, Header, StreamableFile,
@@ -20,6 +21,7 @@ export class PrinterAgentController {
     private readonly gateway: PrinterAgentGateway,
   ) {}
 
+  @Public()
   @Post('agents/register')
   @ApiOperation({ summary: 'Agentni ro\'yxatdan o\'tkazish' })
   register(@Body() dto: RegisterAgentDto) {
@@ -50,6 +52,7 @@ export class PrinterAgentController {
     return this.agentService.remove(+id, req?.center_id);
   }
 
+  @Public()
   @Post('agents/heartbeat')
   @ApiOperation({ summary: 'Heartbeat qabul qilish' })
   heartbeat(@Body() dto: HeartbeatDto) {
@@ -140,6 +143,7 @@ export class PrinterAgentController {
 
   // ──── Download ────
 
+  @Public()
   @Get('download')
   @Header('Content-Type', 'application/octet-stream')
   @Header('Content-Disposition', 'attachment; filename="EduCRM-Print-Agent-Setup.exe"')

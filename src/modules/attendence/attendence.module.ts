@@ -11,6 +11,7 @@ import { GroupStudentModel } from '../group_student_model';
 @Module({
   imports: [SequelizeModule.forFeature([AttendanceModel, StudentModel, GroupLessonModel, GroupModel, GroupStudentModel])],
   providers: [AttendanceService],
+  exports: [AttendanceService],
   controllers: [AttendanceController],
 })
 export class AttendanceModule {}

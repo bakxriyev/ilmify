@@ -1,4 +1,5 @@
-import { Controller, Post, Body, Get, Query, Param, ParseIntPipe, Delete } from '@nestjs/common';
+import { SuperAdminOnly } from '../../common/public.decorator';
+import { Controller, Post, Body, Get, Query, Param, ParseIntPipe, Delete, Req } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiParam, ApiQuery } from '@nestjs/swagger';
 import { AttendanceService } from './attendence.service'
 import { MarkLessonAttendanceDto } from './dto/mark-attendance.dto'
@@ -11,6 +12,13 @@ export class AttendanceController {
   @Post('lesson')
   markLesson(@Body() dto: MarkLessonAttendanceDto) {
     return this.service.markLessonAttendance(dto);
+  }
+
+  @Get('today-status')
+  @ApiOperation({ summary: "Bugun darsi bor guruhlarning davomat holati (bitta so'rov)" })
+  @ApiQuery({ name: 'date', required: false, description: 'YYYY-MM-DD, standart: bugun' })
+  todayStatus(@Query('date') date: string, @Req() req: any) {
+    return this.service.todayStatus(date, req?.center_id);
   }
 
   @Get('group')
@@ -43,6 +51,7 @@ export class AttendanceController {
     );
   }
 
+  @SuperAdminOnly()
   @Delete('by-center/:centerId')
   @ApiOperation({ summary: 'Markazdagi barcha davomatlarni tozalash' })
   @ApiParam({ name: 'centerId', type: Number })

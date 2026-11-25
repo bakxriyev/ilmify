@@ -1,3 +1,4 @@
+import { SuperAdminOnly } from '../../common/public.decorator';
 import { Controller, Get, Post, Body, Patch, Param, Delete, ParseIntPipe } from '@nestjs/common';
 import { ApiTags, ApiOperation } from '@nestjs/swagger';
 import { TariffService } from './tariff.service';
@@ -9,6 +10,7 @@ import { UpdateTariffDto } from './dto/update-tariff.dto';
 export class TariffController {
   constructor(private readonly tariffService: TariffService) {}
 
+  @SuperAdminOnly()
   @Post()
   @ApiOperation({ summary: 'Yangi tarif yaratish' })
   create(@Body() dto: CreateTariffDto) {
@@ -27,12 +29,14 @@ export class TariffController {
     return this.tariffService.findOne(id);
   }
 
+  @SuperAdminOnly()
   @Patch(':id')
   @ApiOperation({ summary: 'Tarifni yangilash' })
   update(@Param('id', ParseIntPipe) id: number, @Body() dto: UpdateTariffDto) {
     return this.tariffService.update(id, dto);
   }
 
+  @SuperAdminOnly()
   @Delete(':id')
   @ApiOperation({ summary: 'Tarifni o\'chirish' })
   remove(@Param('id', ParseIntPipe) id: number) {

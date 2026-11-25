@@ -1,3 +1,4 @@
+import { Public } from '../../common/public.decorator';
 import { Controller, Get, Param, NotFoundException, Logger } from '@nestjs/common';
 import { ApiTags, ApiOperation } from '@nestjs/swagger';
 import { InjectModel } from '@nestjs/sequelize';
@@ -15,6 +16,7 @@ export class VerifyController {
     @InjectModel(ReceiptModel) private receiptModel: typeof ReceiptModel,
   ) {}
 
+  @Public()
   @Get(':receipt_number')
   @ApiOperation({ summary: 'Chekni tekshirish (public)' })
   async verify(@Param('receipt_number') receiptNumber: string) {

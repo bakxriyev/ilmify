@@ -1,3 +1,4 @@
+import { AllowService } from '../../common/public.decorator';
 import { Controller, Get, Put, Post, Body, Param, Query, UnauthorizedException, NotFoundException } from '@nestjs/common';
 import { TelegramService } from './telegram.service';
 
@@ -21,6 +22,7 @@ export class TelegramController {
   }
 }
 
+@AllowService()
 @Controller('telegram')
 export class TelegramAuthController {
   constructor(private readonly telegramService: TelegramService) {}

@@ -1,3 +1,4 @@
+import { Public } from '../../common/public.decorator';
 import {
   Controller,
   Post,
@@ -7,7 +8,12 @@ import {
   HttpCode,
   HttpStatus,
   Req,
+  ForbiddenException,
 } from '@nestjs/common';
+import { InjectConnection } from '@nestjs/sequelize';
+import { Sequelize } from 'sequelize-typescript';
+import { QueryTypes } from 'sequelize';
+import { AssistantService, ChatTurn } from './assistant.service';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { AiService } from './ai.service';
 
@@ -15,17 +21,39 @@ import { AiService } from './ai.service';
 @Controller('ai')
 @ApiBearerAuth()
 export class AiController {
-  constructor(private readonly aiService: AiService) {}
+  constructor(
+    private readonly aiService: AiService,
+    private readonly assistant: AssistantService,
+    @InjectConnection() private readonly sequelize: Sequelize,
+  ) {}
 
   @Post('chat')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'AI bilan chat (savol berish)' })
+  @ApiOperation({ summary: "AI yordamchi: markaz ma'lumotlari bo'yicha savol-javob (Claude)" })
   async chat(
     @Body('message') message: string,
-    @Headers('authorization') auth: string,
+    @Body('history') history: ChatTurn[],
+    @Req() req: any,
   ) {
-    const token = auth?.replace('Bearer ', '');
-    return this.aiService.chat(message, token);
+    // Who is asking, from the verified token; permissions and center name from the database.
+    const adminId = Number(req.user?.sub ?? req.user?.id);
+    const rows: any[] = await this.sequelize.query(
+      `SELECT a.full_name, a.role, a.permissions, c.name AS center_name
+         FROM admin a LEFT JOIN education_centers c ON c.id = :center
+        WHERE a.id = :id LIMIT 1`,
+      { replacements: { id: adminId || 0, center: req.center_id ?? null }, type: QueryTypes.SELECT },
+    );
+    const a = rows[0];
+    if (!a) throw new ForbiddenException('AI yordamchi faqat adminlar uchun');
+    let permissions: Record<string, boolean> | null = null;
+    try { permissions = a.permissions ? (typeof a.permissions === 'string' ? JSON.parse(a.permissions) : a.permissions) : null; } catch {}
+    return this.assistant.chat(message, history, {
+      centerId: req.center_id,
+      role: a.role,
+      permissions,
+      adminName: a.full_name,
+      centerName: a.center_name,
+    });
   }
 
   @Get('dashboard')
@@ -76,6 +104,7 @@ export class AiController {
     return this.aiService.getMonthlyComparison(token);
   }
 
+  @Public()
   @Get('health')
   @ApiOperation({ summary: 'AI xizmati holati' })
   async healthCheck() {

@@ -1,3 +1,4 @@
+import { Public } from '../../common/public.decorator';
 import {
   Controller,
   Get,
@@ -190,6 +191,7 @@ export class TeacherController {
     await this.teacherService.remove(id);
   }
 
+  @Public()
   @Post('login')
 @HttpCode(HttpStatus.OK)
 @ApiOperation({ summary: 'Teacher login (phone_number + password)' })

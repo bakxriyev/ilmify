@@ -186,9 +186,25 @@ async create(createGroupDto: CreateGroupDto, center_id?: number): Promise<GroupM
   distinct: true,
 });
 
-    const dataWithCounts = await Promise.all(rows.map(async (group) => {
-      const studentCount = await this.groupStudentModel.count({ where: { group_id: group.id, is_trial: false } });
-      const trialCount = await this.groupStudentModel.count({ where: { group_id: group.id, is_trial: true } });
+    // One grouped count for the whole page instead of two COUNT queries per group.
+    const groupIds = rows.map((r) => r.id);
+    const countRows: Array<{ group_id: number; is_trial: boolean; n: string }> = groupIds.length
+      ? ((await this.groupStudentModel.findAll({
+          attributes: ['group_id', 'is_trial', [Sequelize.fn('COUNT', Sequelize.literal('*')), 'n']],
+          where: { group_id: groupIds },
+          group: ['group_id', 'is_trial'],
+          raw: true,
+        })) as any)
+      : [];
+    const countMap = new Map<string, number>();
+    for (const c of countRows) {
+      if (c.is_trial == null) continue; // the per-group counts never matched NULL either
+      countMap.set(`${c.group_id}:${c.is_trial ? 1 : 0}`, Number(c.n) || 0);
+    }
+
+    const dataWithCounts = rows.map((group) => {
+      const studentCount = countMap.get(`${group.id}:0`) ?? 0;
+      const trialCount = countMap.get(`${group.id}:1`) ?? 0;
       const g = group.toJSON() as any;
       g.student_count = studentCount;
       g.trial_count = trialCount;
@@ -203,7 +219,7 @@ async create(createGroupDto: CreateGroupDto, center_id?: number): Promise<GroupM
         };
       }
       return g;
-    }));
+    });
 
     return {
       data: dataWithCounts,
@@ -536,7 +552,9 @@ async createLessons(
     if (selectedDays.includes(jsDay)) {
       lessons.push({
         group_id: groupId,
-        date: current.toDate(),
+        // The calendar day at 00:00 UTC, whatever the server's zone: attendance dates,
+        // the month grid and the UI all read lesson days as UTC dates.
+        date: new Date(Date.UTC(current.year(), current.month(), current.date())),
         time,
         start_time: start_time || time,
         end_time: end_time || null,

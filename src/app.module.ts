@@ -1,3 +1,4 @@
+import { jwtSecret } from './config/secrets';
 import { appConfig, databaseConfig } from './config';
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
@@ -108,18 +109,19 @@ import { PrinterAgentModel } from './modules/printer-agent/entities/printer-agen
 import { PrinterJobModel } from './modules/printer-agent/entities/printer-job.entity';
 import { TeacherCommissionModel } from './modules/teacher-commissions/entities/teacher-commission.entity';
 import { TeacherCommissionsModule } from './modules/teacher-commissions/teacher-commissions.module';
+import { SecurityModule } from './common/security.module';
 
 @Module({
   imports: [
     ScheduleModule.forRoot(),
+    SecurityModule,
     ConfigModule.forRoot({
       isGlobal: true,
       load: [appConfig, databaseConfig],
     }),
-    JwtModule.register({
+    JwtModule.registerAsync({
       global: true,
-      secret: process.env.JWT_SECRET || 'secret123',
-      signOptions: { expiresIn: '1d' },
+      useFactory: () => ({ secret: jwtSecret(), signOptions: { expiresIn: '1d' } }),
     }),
      SequelizeModule.forRootAsync({
        imports: [ConfigModule],
@@ -135,7 +137,9 @@ import { TeacherCommissionsModule } from './modules/teacher-commissions/teacher-
              password: config.get<string>('databaseConfig.password'),
              database: config.get<string>('databaseConfig.dbname'),
                models: [TariffModel, TeacherModel,LevelModel,AdminModel,UserDeviceModel,GroupLessonModel,RedoIncorrectTaskModel,StudentModel,GroupModel,GroupStudentModel,AttendanceModel,UnitModel,ExerciseModel,TaskModel,StudentAnswerModel,ExerciseResultModel,VocabModel,VocabAnswerModel,VocabResultModel,UnitResultModel,StudentCoinsModel,TeacherCoinLogModel,TaskCoinLogModel,ChatRoomModel,ChatMessageModel,MessageStatusModel,ParentModel,ParentStudentModel,RoomModel,PaymentModel,EducationCenterModel,CenterBranchModel,LeadModel,LeadSourceModel,CourseModel,TelegramSettingsModel,TelegramBotModel,TelegramChatModel,TelegramMessageModel,TelegramTemplateModel,TelegramBroadcastModel,AutoNotificationConfigModel,AutoNotificationLogModel,SmsLogModel,SmsTemplateModel,CenterApplicationModel,AuditLogModel,TeacherAttendanceLocationModel,TeacherAttendanceModel,ExpenseModel,ReceiptModel,ReceiptTemplateModel,PrinterModel,AcademySettingModel,PrinterAgentModel,PrinterJobModel,TeacherCommissionModel,TransferHistoryModel],
-             sync: { alter: !isProd },
+             // `alter` re-adds every column-level UNIQUE index on each boot (Sequelize bug):
+             // it had piled up ~1300 duplicate indexes. Opt in only when a schema change needs it.
+             sync: { alter: process.env.DB_SYNC_ALTER === 'true' },
              synchronize: !isProd,
              logging: isProd ? false : console.log,
              autoLoadModels: true,

@@ -1,3 +1,4 @@
+import { jwtSecret } from '../config/secrets';
 import {
   Injectable,
   CanActivate,
@@ -27,7 +28,7 @@ export class StudentAuthGuard implements CanActivate {
     try {
       // Token'ni verify qilish
       const payload = await this.jwtService.verifyAsync(token, {
-        secret: process.env.JWT_SECRET || 'your-secret-key',
+        secret: jwtSecret(),
       });
 
       // Token type'ni tekshirish

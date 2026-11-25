@@ -1,4 +1,8 @@
+import 'dotenv/config'; // load .env before any module reads process.env
+// Business days, months and "today" are Tashkent days, whatever the server's own clock zone.
+process.env.TZ = process.env.APP_TZ || 'Asia/Tashkent';
 import { NestFactory } from '@nestjs/core';
+import { allowedOrigins, jwtSecret } from './config/secrets';
 import { AppModule } from './app.module';
 import { ConfigService } from '@nestjs/config';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
@@ -10,6 +14,7 @@ import { join } from 'path';
 import { Request, Response, NextFunction } from 'express';
 
 async function bootstrap() {
+  jwtSecret(); // fail fast in production when the signing secret is missing or weak
   const app = await NestFactory.create(AppModule);
   const configService = app.get(ConfigService);
 
@@ -45,36 +50,10 @@ async function bootstrap() {
     next();
   });
 
-  // Center ID header middleware - admin panelidan kelgan center_id ni request ga qo'shish
-  app.use((req: Request, res: Response, next: NextFunction) => {
-    const centerId = req.headers['x-center-id'];
-    if (centerId) {
-      (req as any).center_id = Number(centerId);
-    }
-    next();
-  });
-
-  // JWT middleware - barcha requestlar uchun tokenni dekod qiladi va req.user ni set qiladi
-  app.use((req: Request, res: Response, next: NextFunction) => {
-    const authHeader = req.headers['authorization'];
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      const token = authHeader.slice(7);
-      const secrets = ['secret123', process.env.JWT_SECRET || 'secret123', process.env.JWT_ACCESS_SECRET || 'kamron'].filter(Boolean);
-      for (const secret of secrets) {
-        try {
-          const payload = jwt.verify(token, secret) as any;
-          (req as any).user = payload;
-          break;
-        } catch {}
-      }
-    }
-    next();
-  });
-
   app.enableCors({
-    origin: true,
+    origin: allowedOrigins(),
     methods: ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Accept', 'Authorization', 'x-center-id', 'X-Requested-With'],
+    allowedHeaders: ['Content-Type', 'Accept', 'Authorization', 'x-center-id', 'x-service-key', 'X-Requested-With'],
     credentials: true,
     maxAge: 86400,
   });
@@ -87,14 +66,19 @@ async function bootstrap() {
   // uploads papkasini public qilish
   app.use('/uploads', express.static(join(process.cwd(), 'uploads')));
 
-  const config = new DocumentBuilder()
-    .setTitle('BAKHRIYEV LC STUDENTS APP api')
-    .setDescription('BAKHRIYEV LC STUDENTS APP API description')
-    .setVersion('1.0')
-    .addBearerAuth()
-    .build();
-  const document = SwaggerModule.createDocument(app, config);
-  SwaggerModule.setup('api', app, document);
+  // API docs expose every route; keep them off in production unless asked for.
+  if (process.env.NODE_ENV !== 'production' || process.env.ENABLE_SWAGGER === 'true') {
+    const config = new DocumentBuilder()
+      .setTitle('BAKHRIYEV LC STUDENTS APP api')
+      .setDescription('BAKHRIYEV LC STUDENTS APP API description')
+      .setVersion('1.0')
+      .addBearerAuth()
+      .build();
+    const document = SwaggerModule.createDocument(app, config);
+    SwaggerModule.setup('api', app, document);
+  }
+
+  app.enableShutdownHooks();
 
   await app.listen(configService.get<number>('appConfig.port'), () => {
     console.log(

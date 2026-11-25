@@ -221,6 +221,10 @@ export class EducationCenterService implements OnModuleInit {
   }
 
   async findByToken(token: string) {
+    // Public route: a malformed token is "not found", never a database error.
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(token || ''))) {
+      throw new NotFoundException('Markaz topilmadi yoki bloklangan');
+    }
     const center = await this.centerModel.findOne({
       where: { public_lead_token: token, is_active: true },
       attributes: ['id', 'name', 'public_lead_token'],

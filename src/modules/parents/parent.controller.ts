@@ -1,3 +1,4 @@
+import { Public } from '../../common/public.decorator';
 import { Controller, Post, Get, Body, Param, Patch, Put, UseGuards, ParseIntPipe, Query, Req, UseInterceptors, UploadedFile } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery, ApiConsumes } from '@nestjs/swagger';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -11,6 +12,7 @@ import { ChatAuthGuard } from '../chat/chat-auth.guard';
 export class ParentController {
   constructor(private parentService: ParentService) {}
 
+  @Public()
   @Post('login')
   @ApiOperation({ summary: 'Ota-ona login' })
   async login(@Body() dto: ParentLoginDto) {

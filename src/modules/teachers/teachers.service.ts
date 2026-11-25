@@ -1,3 +1,4 @@
+import { jwtSecret } from '../../config/secrets';
 // src/modules/teachers/teacher.service.ts
 import { Injectable, NotFoundException, ConflictException, BadRequestException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/sequelize';
@@ -704,7 +705,7 @@ export class TeacherService {
       type: 'teacher',
       phone_number: teacher.phone_number,
     },
-    'secret123',
+    jwtSecret(),
     { expiresIn: '7d' },
   );
 

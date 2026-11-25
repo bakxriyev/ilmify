@@ -29,13 +29,7 @@ export class ReceiptController {
     return this.receiptService.findAll(req?.center_id, page ? +page : 1, limit ? +limit : 20);
   }
 
-  @Get(':id')
-  @ApiOperation({ summary: 'Bitta chek' })
-  findOne(@Param('id') id: string, @Req() req?: any) {
-    return this.receiptService.findOne(+id, req?.center_id);
-  }
-
-  // ---- Templates ----
+  // ---- Templates (declared before ':id' so "templates" is not read as an id) ----
   @Get('templates')
   @ApiOperation({ summary: 'Chek shablonlari' })
   findAllTemplates(@Req() req?: any) {
@@ -58,5 +52,11 @@ export class ReceiptController {
   @ApiOperation({ summary: 'Shablonni o\'chirish' })
   deleteTemplate(@Param('id') id: string, @Req() req?: any) {
     return this.receiptService.deleteTemplate(+id, req?.center_id);
+  }
+
+  @Get(':id')
+  @ApiOperation({ summary: 'Bitta chek' })
+  findOne(@Param('id') id: string, @Req() req?: any) {
+    return this.receiptService.findOne(+id, req?.center_id);
   }
 }

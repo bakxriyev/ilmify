@@ -18,6 +18,7 @@ import { CacheService } from '../../services/cache.service';
 import { TelegramChatModel } from '../telegram-bot/entities/telegram-chat.entity';
 import { EducationCenterModel } from '../education-centers/entities/education-center.entity';
 import axios from 'axios';
+import { dayRange, localDateStr } from '../../common/time';
 
 const monthNames = ['Yanvar', 'Fevral', 'Mart', 'Aprel', 'May', 'Iyun', 'Iyul', 'Avgust', 'Sentabr', 'Oktabr', 'Noyabr', 'Dekabr'];
 
@@ -43,25 +44,71 @@ export class PaymentService {
   ) {}
 
   async create(dto: CreatePaymentDto, user?: any) {
-    const student = await this.studentModel.findByPk(dto.student_id);
+    const amount = Number(dto.amount);
+    if (!Number.isFinite(amount) || amount <= 0) throw new BadRequestException("To'lov summasi 0 dan katta bo'lishi kerak");
+    if (!(Number(dto.month) >= 1 && Number(dto.month) <= 12)) throw new BadRequestException("Oy noto'g'ri");
+    if (dto.payment_type === 'yarim_naqt_yarim_karta') {
+      const parts = (Number(dto.cash_amount) || 0) + (Number(dto.card_amount) || 0);
+      if (Math.abs(parts - amount) > 0.5) {
+        throw new BadRequestException("Naqd va karta qismlari yig'indisi to'lov summasiga teng bo'lishi kerak");
+      }
+    }
+    // One payment at a time per student, group and month: a double click or two
+    // admins at once must not record the same payment twice.
+    return this.sequelize.transaction(async (transaction) => {
+      await this.sequelize.query('SELECT pg_advisory_xact_lock(hashtext(:k))', {
+        replacements: { k: `payment:${dto.student_id}:${dto.group_id}:${dto.year}:${dto.month}` },
+        transaction,
+      });
+      return this.createLocked(dto, user, transaction);
+    }).then(async ({ payment, student }) => {
+      this.cacheService.del(`cache:${payment.center_id || 'global'}:/payments`);
+      const fullPayment = await this.paymentModel.findByPk(payment.id, {
+        include: [
+          { model: StudentModel, attributes: ['id', 'first_name', 'last_name', 'phone_number'] },
+          { model: GroupModel, attributes: ['id', 'name', 'monthly_price'] },
+        ],
+      });
+      this.notifyTelegramOnPayment(fullPayment, student, 'created').catch(err =>
+        this.logger.error(`Failed to send telegram notification: ${err.message}`)
+      );
+      return fullPayment;
+    });
+  }
+
+  /** Atomic change of a center's cached balance (never below zero). */
+  private async addToBalance(centerId: number | null | undefined, delta: number, transaction?: any) {
+    if (!centerId || !delta) return;
+    await this.sequelize.query(
+      'UPDATE education_centers SET balance = GREATEST(0, COALESCE(balance, 0) + :delta) WHERE id = :id',
+      { replacements: { delta, id: centerId }, transaction },
+    );
+  }
+
+  private async createLocked(dto: CreatePaymentDto, user: any, transaction: any) {
+    const student = await this.studentModel.findByPk(dto.student_id, { transaction });
     if (!student) throw new NotFoundException('Student topilmadi');
-    const group = await this.groupModel.findByPk(dto.group_id);
+    const group = await this.groupModel.findByPk(dto.group_id, { transaction });
     if (!group) throw new NotFoundException('Guruh topilmadi');
 
     const existing = await this.paymentModel.findOne({
-      where: { student_id: dto.student_id, group_id: dto.group_id, month: dto.month, year: dto.year, cancelled_at: null },
+      where: { student_id: dto.student_id, group_id: dto.group_id, month: dto.month, year: dto.year, cancelled_at: null, status: PaymentStatus.PAID },
+      transaction,
     });
-    if (existing && existing.status === PaymentStatus.PAID) {
+    if (existing) {
       throw new BadRequestException(`Bu oy uchun ushbu guruhga to'lov allaqachon to'langan`);
     }
 
-    // Status "paid" bo'lsa, paid_at avtomatik shu kunning sanasiga tenglashadi
+    // Money received (paid or partial) is stamped with the moment it came in,
+    // so it shows up in today's cash report.
     let paid_at = dto.paid_at || null;
-    if ((dto.status || PaymentStatus.PAID) === PaymentStatus.PAID && !paid_at) {
+    const newStatus = dto.status || PaymentStatus.PAID;
+    if ((newStatus === PaymentStatus.PAID || newStatus === PaymentStatus.PARTIAL) && !paid_at) {
       paid_at = new Date().toISOString();
     }
 
-    const centerId = (dto as any).center_id || student.center_id || null;
+    // The student's own center, never a center id sent by the client.
+    const centerId = student.center_id || null;
     const adminId = user?.id || user?.sub || null;
     const adminName = user?.full_name || user?.name || 'Unknown';
 
@@ -79,7 +126,7 @@ export class PaymentService {
       note: dto.note || null,
       created_by: adminId,
       center_id: centerId,
-    });
+    }, { transaction });
 
     const studentFullName = `${student.first_name} ${student.last_name}`.trim();
     const monthLabel = monthNames[dto.month - 1] || dto.month;
@@ -103,34 +150,10 @@ export class PaymentService {
       },
     });
 
-    this.cacheService.del(`cache:${centerId || 'global'}:/payments`);
-
-    const fullPayment = await this.paymentModel.findByPk(payment.id, {
-      include: [
-        { model: StudentModel, attributes: ['id', 'first_name', 'last_name', 'phone_number'] },
-        { model: GroupModel, attributes: ['id', 'name', 'monthly_price'] },
-      ],
-    });
-
-    // Update center balance
-    if (centerId && (payment.status === PaymentStatus.PAID || payment.status === PaymentStatus.PARTIAL)) {
-      try {
-        const center = await this.centerModel.findByPk(centerId);
-        if (center) {
-          const currentBalance = Number(center.balance) || 0;
-          await center.update({ balance: currentBalance + Number(payment.amount) });
-        }
-      } catch (err) {
-        this.logger.error(`Failed to update center balance: ${(err as any).message}`);
-      }
+    if (payment.status === PaymentStatus.PAID || payment.status === PaymentStatus.PARTIAL) {
+      await this.addToBalance(centerId, Number(payment.amount), transaction);
     }
-
-    // Send Telegram notification (after re-fetch so group data is included)
-    this.notifyTelegramOnPayment(fullPayment, student, 'created').catch(err =>
-      this.logger.error(`Failed to send telegram notification: ${err.message}`)
-    );
-
-    return fullPayment;
+    return { payment, student };
   }
 
   async findAll(group_id?: number, student_id?: number, month?: number, year?: number, status?: string, payment_type?: string, date_from?: string, date_to?: string, center_id?: number) {
@@ -144,8 +167,8 @@ export class PaymentService {
     if (payment_type) where.payment_type = payment_type;
     if (date_from || date_to) {
       const paidAtWhere: any = {};
-      if (date_from) paidAtWhere[Op.gte] = date_from;
-      if (date_to) paidAtWhere[Op.lt] = new Date(new Date(date_to).getTime() + 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+      if (date_from) paidAtWhere[Op.gte] = dayRange(date_from).start;
+      if (date_to) paidAtWhere[Op.lt] = dayRange(date_to).end;
       where.paid_at = paidAtWhere;
     }
 
@@ -284,48 +307,64 @@ export class PaymentService {
         });
       }
     }
-    const groupIds = [...new Set(relations.map(r => Number(r.group_id)))];
-    const totalLessonsPerGroup = new Map<number, number>();
+    // All lessons of these groups in this month, fetched once and counted in memory
+    // (previously one COUNT query per student).
+    const groupIds = [...new Set([...studentMap.values()].map(e => Number(e.relationGroupId)))];
+    const monthLessons = new Map<number, number[]>();
     if (groupIds.length > 0) {
-      const lessonCounts = await this.groupLessonModel.findAll({
-        attributes: ['group_id', [Sequelize.fn('COUNT', Sequelize.col('id')), 'count']],
+      const rows = await this.groupLessonModel.findAll({
+        attributes: ['group_id', 'date'],
         where: { group_id: groupIds, date: { [Op.gte]: monthStart, [Op.lt]: monthEnd } },
-        group: ['group_id'],
         raw: true,
       }) as any[];
-      for (const row of lessonCounts) {
-        totalLessonsPerGroup.set(Number(row.group_id), Number(row.count));
+      for (const r of rows) {
+        const g = Number(r.group_id);
+        if (!monthLessons.has(g)) monthLessons.set(g, []);
+        monthLessons.get(g)!.push(new Date(r.date).getTime());
       }
+      for (const list of monthLessons.values()) list.sort((a, b) => a - b);
     }
+    const countIn = (list: number[] | undefined, from: number, to: number) =>
+      list ? list.filter(t => t >= from && t < to).length : 0;
+    const dayUtc = (d: Date) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
 
-    const relationsWithJoinAfterStart = relations.filter(r => {
-      const gid = Number(r.group_id);
-      if (!(totalLessonsPerGroup.get(gid) > 0)) return false;
-      const jd = new Date(r.joined_date);
-      return Date.UTC(jd.getFullYear(), jd.getMonth(), jd.getDate()) > Date.UTC(year, month - 1, 1);
-    });
-    const remainingLessonsMap = new Map<string, number>();
-    if (relationsWithJoinAfterStart.length > 0) {
-      for (const rel of relationsWithJoinAfterStart) {
-        const gid = Number(rel.group_id);
-        const joinDate = new Date(rel.joined_date);
-        const key = `${gid}-${joinDate.getTime()}`;
-        const count = await this.groupLessonModel.count({
-          where: { group_id: gid, date: { [Op.gte]: joinDate, [Op.lt]: monthEnd } },
-        });
-        remainingLessonsMap.set(key, count);
+    // Same pricing rule as the group page and the student card: a student who
+    // joined after the 1st pays for the lessons from joining; one who left pays
+    // for the lessons before leaving.
+    const priceFor = (monthlyPrice: number, groupId: number, relation: any) => {
+      const lessons = monthLessons.get(groupId);
+      const totalLessons = lessons?.length || 0;
+      // No lessons in the month (schedule ended or paused): nothing to pay.
+      if (totalLessons === 0) return 0;
+      let price = monthlyPrice;
+      if (!relation) return price;
+      const perLesson = monthlyPrice / totalLessons;
+      const joinDate = new Date(relation.joined_date);
+      if (dayUtc(joinDate) > Date.UTC(year, month - 1, 1)) {
+        const remaining = countIn(lessons, joinDate.getTime(), monthEnd.getTime());
+        price = remaining > 0 ? Math.round(perLesson * remaining) : 0;
       }
-    }
+      if (relation.left_date) {
+        const leftDate = new Date(relation.left_date);
+        if (dayUtc(leftDate) < monthEnd.getTime()) {
+          const attended = countIn(lessons, monthStart.getTime(), leftDate.getTime());
+          price = Math.min(price, Math.round(perLesson * attended));
+        }
+      }
+      return price;
+    };
 
     const result: any[] = [];
+    const pending: Array<{ item: any; groupId: number; since: number }> = [];
     for (const [, entry] of studentMap) {
       const monthlyPrice = entry.group.monthly_price;
       const groupId = entry.relationGroupId;
-      const totalLessons = totalLessonsPerGroup.get(groupId) || 0;
 
       const studentPayments = allPayments.filter(p => Number(p.student_id) === entry.student.id && Number(p.group_id) === groupId);
       const paidPayments = studentPayments.filter(p => p.status === PaymentStatus.PAID);
       const partialPayments = studentPayments.filter(p => p.status === PaymentStatus.PARTIAL);
+      // A group with no lessons this month is not billed and not listed, unless money came in.
+      if (!(monthLessons.get(groupId)?.length) && paidPayments.length + partialPayments.length === 0) continue;
       const totalPaidAmount = paidPayments.reduce((sum, p) => sum + Number(p.amount), 0) +
         partialPayments.reduce((sum, p) => sum + Number(p.amount), 0);
       const latestPayment = studentPayments.length > 0 ? studentPayments.reduce((latest, p) =>
@@ -333,20 +372,7 @@ export class PaymentService {
       ) : null;
 
       const relation = relations.find(r => Number(r.student_id) === entry.student.id && Number(r.group_id) === groupId);
-      let effectivePrice = monthlyPrice;
-      if (totalLessons > 0 && relation) {
-        const joinDate = new Date(relation.joined_date);
-        // Date-only comparison: 1-sanada qo'shilgan bo'lsa to'liq to'lov
-        if (Date.UTC(joinDate.getFullYear(), joinDate.getMonth(), joinDate.getDate()) > Date.UTC(year, month - 1, 1)) {
-          const rlKey = `${groupId}-${joinDate.getTime()}`;
-          const remainingLessons = remainingLessonsMap.get(rlKey) || 0;
-          if (remainingLessons > 0) {
-            effectivePrice = Math.round((monthlyPrice / totalLessons) * remainingLessons);
-          } else {
-            effectivePrice = 0;
-          }
-        }
-      }
+      const effectivePrice = priceFor(monthlyPrice, groupId, relation);
 
       let status = PaymentStatus.UNPAID;
       if (totalPaidAmount >= effectivePrice && effectivePrice > 0) {
@@ -357,23 +383,15 @@ export class PaymentService {
 
       const debt = Math.max(0, effectivePrice - totalPaidAmount);
 
-      // Overdue lessons: faqat o'tgan va joriy oylar uchun hisoblanadi (kelasi oylar uchun 0)
+      // Overdue lessons (past and current months only): counted below in one query.
       let overdueLessons = 0;
+      let since: number | null = null;
       if (status !== PaymentStatus.PAID && relation && !isFutureMonth) {
         const allPaymentRecords = [...paidPayments, ...partialPayments];
         const lastPayment = allPaymentRecords.length > 0 ? allPaymentRecords.reduce((latest, p) =>
           new Date(p.paid_at || p.created_at) > new Date(latest.paid_at || latest.created_at) ? p : latest
         ) : null;
-        const sinceDate = lastPayment?.paid_at
-          ? new Date(lastPayment.paid_at)
-          : new Date(relation.joined_date);
-        const overdueCount = await this.groupLessonModel.count({
-          where: {
-            group_id: groupId,
-            date: { [Op.gte]: sinceDate, [Op.lt]: new Date() },
-          },
-        });
-        overdueLessons = overdueCount;
+        since = (lastPayment?.paid_at ? new Date(lastPayment.paid_at) : new Date(relation.joined_date)).getTime();
       }
 
       result.push({
@@ -389,6 +407,23 @@ export class PaymentService {
         debt,
         overdue_lessons: overdueLessons,
       });
+      if (since !== null) pending.push({ item: result[result.length - 1], groupId, since });
+    }
+
+    if (pending.length > 0) {
+      const minSince = new Date(Math.min(...pending.map(p => p.since)));
+      const rows = await this.groupLessonModel.findAll({
+        attributes: ['group_id', 'date'],
+        where: { group_id: [...new Set(pending.map(p => p.groupId))], date: { [Op.gte]: minSince, [Op.lt]: now } },
+        raw: true,
+      }) as any[];
+      const byGroup = new Map<number, number[]>();
+      for (const r of rows) {
+        const g = Number(r.group_id);
+        if (!byGroup.has(g)) byGroup.set(g, []);
+        byGroup.get(g)!.push(new Date(r.date).getTime());
+      }
+      for (const p of pending) p.item.overdue_lessons = countIn(byGroup.get(p.groupId), p.since, now.getTime());
     }
 
     return result;
@@ -413,7 +448,7 @@ export class PaymentService {
   }
 
   async getMonthlyIncome(year: number, center_id?: number) {
-    const where: any = { year, status: PaymentStatus.PAID };
+    const where: any = { year, status: { [Op.in]: [PaymentStatus.PAID, PaymentStatus.PARTIAL] }, cancelled_at: null };
     if (center_id) where.center_id = center_id;
     const payments = await this.paymentModel.findAll({ where, raw: true });
     const result = [];
@@ -431,12 +466,12 @@ export class PaymentService {
     const y = year || now.getFullYear();
     const overview = await this.getStudentsOverview(m, y, center_id);
     const totalDebt = overview.reduce((sum: number, item: any) => sum + (item.debt || 0), 0);
-    const debtorsCount = overview.filter((item: any) => item.status !== 'paid').length;
+    const debtorsCount = overview.filter((item: any) => (item.debt || 0) > 0).length;
     return { total_debt: totalDebt, debtors_count: debtorsCount, total_students: overview.length };
   }
 
   async getAllTimeTotal(center_id?: number) {
-    const where: any = { status: PaymentStatus.PAID };
+    const where: any = { status: { [Op.in]: [PaymentStatus.PAID, PaymentStatus.PARTIAL] }, cancelled_at: null };
     if (center_id) where.center_id = center_id;
     const total = await this.paymentModel.sum('amount', { where });
     return { total_income: total || 0 };
@@ -523,7 +558,10 @@ export class PaymentService {
 
     // O'tgan oylarda dars o'tkazilmagan guruh o'quvchilari hisobotga kirmaydi
     // (students-overview sahifasi bilan bir xil tartib)
-    const reportStudents = totalLessonsInMonth === 0 && !isCurrentMonth ? [] : students;
+    // No lessons this month: nobody is billed; only students who still paid are shown.
+    const reportStudents = totalLessonsInMonth === 0
+      ? students.filter(s => payments.some(p => Number(p.student_id) === Number(s.id) && (p.status === PaymentStatus.PAID || p.status === PaymentStatus.PARTIAL)))
+      : students;
 
     const studentsNeedingJoinProration = students.filter(s => {
       if (totalLessonsInMonth === 0) return false;
@@ -574,7 +612,7 @@ export class PaymentService {
           )
         : null;
 
-      let effectivePrice = monthlyPrice;
+      let effectivePrice = totalLessonsInMonth > 0 ? monthlyPrice : 0;
       if (totalLessonsInMonth > 0) {
         const joinDate = joinDateMap.get(Number(s.id));
         if (joinDate && Date.UTC(joinDate.getFullYear(), joinDate.getMonth(), joinDate.getDate()) > Date.UTC(targetYear, targetMonth - 1, 1)) {
@@ -633,9 +671,12 @@ export class PaymentService {
       ],
     });
     if (!payment) throw new NotFoundException('To\'lov topilmadi');
+    if (payment.cancelled_at) throw new BadRequestException("Bekor qilingan to'lovni tahrirlab bo'lmaydi");
+    if (dto.amount !== undefined && !(Number(dto.amount) > 0)) throw new BadRequestException("To'lov summasi 0 dan katta bo'lishi kerak");
+    delete (dto as any).center_id; // a payment never moves between centers
     
     // Agar status "paid" o'zgartirilsa, avtomatik paid_at-ni bugunning sanasiga tenglash
-    if (dto.status === PaymentStatus.PAID && !dto.paid_at) {
+    if ((dto.status === PaymentStatus.PAID || dto.status === PaymentStatus.PARTIAL) && !dto.paid_at && !payment.paid_at) {
       dto.paid_at = new Date().toISOString();
     }
     
@@ -659,31 +700,14 @@ export class PaymentService {
       (dto as any).card_amount = null;
     }
 
-    // Update center balance
-    if (payment.center_id) {
-      try {
-        const center = await this.centerModel.findByPk(payment.center_id);
-        if (center) {
-          let balanceDiff = 0;
-          // Old payment effect
-          if (oldStatus === PaymentStatus.PAID || oldStatus === PaymentStatus.PARTIAL) {
-            balanceDiff -= oldAmount;
-          }
-          // New payment effect
-          if (newStatus === PaymentStatus.PAID || newStatus === PaymentStatus.PARTIAL) {
-            balanceDiff += newAmount;
-          }
-          if (balanceDiff !== 0) {
-            const currentBalance = Number(center.balance) || 0;
-            await center.update({ balance: currentBalance + balanceDiff });
-          }
-        }
-      } catch (err) {
-        this.logger.error(`Failed to update center balance: ${(err as any).message}`);
-      }
-    }
-
-    await payment.update(dto);
+    // Payment row and center balance change together or not at all.
+    let balanceDiff = 0;
+    if (oldStatus === PaymentStatus.PAID || oldStatus === PaymentStatus.PARTIAL) balanceDiff -= oldAmount;
+    if (newStatus === PaymentStatus.PAID || newStatus === PaymentStatus.PARTIAL) balanceDiff += newAmount;
+    await this.sequelize.transaction(async (transaction) => {
+      await payment.update(dto, { transaction });
+      await this.addToBalance(payment.center_id, balanceDiff, transaction);
+    });
 
     // Agar receipt bo'lsa, uning ham summasini yangilash
     if (dto.amount !== undefined || dto.status !== undefined) {
@@ -765,6 +789,8 @@ export class PaymentService {
       ],
     });
     if (!payment) throw new NotFoundException('To\'lov topilmadi');
+    // Cancelling twice would take the money off the balance twice.
+    if (payment.cancelled_at) throw new BadRequestException("To'lov allaqachon bekor qilingan");
 
     const studentName = payment.student ? `${(payment.student as any).first_name} ${(payment.student as any).last_name}`.trim() : '';
     const monthLabel = monthNames[Number(payment.month) - 1] || payment.month;
@@ -772,21 +798,13 @@ export class PaymentService {
     const adminId = user?.id || user?.sub || 0;
     const amount = Number(payment.amount);
 
-    // Subtract from center balance
-    if (payment.center_id && (payment.status === PaymentStatus.PAID || payment.status === PaymentStatus.PARTIAL)) {
-      try {
-        const center = await this.centerModel.findByPk(payment.center_id);
-        if (center) {
-          const currentBalance = Number(center.balance) || 0;
-          await center.update({ balance: Math.max(0, currentBalance - amount) });
-        }
-      } catch (err) {
-        this.logger.error(`Failed to update center balance: ${(err as any).message}`);
+    // Soft-delete and balance change in one transaction.
+    await this.sequelize.transaction(async (transaction) => {
+      await payment.update({ cancelled_at: new Date() }, { transaction });
+      if (payment.status === PaymentStatus.PAID || payment.status === PaymentStatus.PARTIAL) {
+        await this.addToBalance(payment.center_id, -amount, transaction);
       }
-    }
-
-    // Soft-delete: set cancelled_at instead of destroying
-    await payment.update({ cancelled_at: new Date() });
+    });
 
     // Update associated receipts to cancelled
     try {
@@ -823,12 +841,7 @@ export class PaymentService {
 
   async removeAllByCenter(center_id: number) {
     const payments = await this.paymentModel.findAll({
-      where: {
-        [Op.or]: [
-          { center_id },
-          { center_id: null },
-        ],
-      },
+      where: { center_id },
       attributes: ['id'],
     });
     const paymentIds = payments.map(p => p.id);
@@ -847,20 +860,26 @@ export class PaymentService {
   }
 
   async getStats(center_id?: number) {
-    const where: any = {};
+    const where: any = { cancelled_at: null };
     if (center_id) where.center_id = center_id;
-    const totalPayments = await this.paymentModel.count({ where });
-    const paidCount = await this.paymentModel.count({ where: { ...where, status: PaymentStatus.PAID } });
-    const unpaidCount = await this.paymentModel.count({ where: { ...where, status: PaymentStatus.UNPAID } });
-    const partialCount = await this.paymentModel.count({ where: { ...where, status: PaymentStatus.PARTIAL } });
-    const totalAmount = await this.paymentModel.sum('amount', { where: { ...where, status: PaymentStatus.PAID } });
+    const [totalPayments, paidCount, unpaidCount, partialCount, totalAmount] = await Promise.all([
+      this.paymentModel.count({ where }),
+      this.paymentModel.count({ where: { ...where, status: PaymentStatus.PAID } }),
+      this.paymentModel.count({ where: { ...where, status: PaymentStatus.UNPAID } }),
+      this.paymentModel.count({ where: { ...where, status: PaymentStatus.PARTIAL } }),
+      this.paymentModel.sum('amount', { where: { ...where, status: { [Op.in]: [PaymentStatus.PAID, PaymentStatus.PARTIAL] } } }),
+    ]);
     return { total: totalPayments, paid: paidCount, unpaid: unpaidCount, partial: partialCount, total_amount: totalAmount || 0 };
   }
 
   async getTodayStats(center_id?: number) {
-    const todayStart = new Date().toISOString().split('T')[0];
-    const tomorrow = new Date(new Date().getTime() + 24 * 60 * 60 * 1000).toISOString().split('T')[0];
-    const where: any = { paid_at: { [Op.gte]: todayStart, [Op.lt]: tomorrow }, status: { [Op.in]: [PaymentStatus.PAID, PaymentStatus.PARTIAL] } };
+    const { start, end } = dayRange();
+    const todayStart = localDateStr(start);
+    const where: any = {
+      paid_at: { [Op.gte]: start, [Op.lt]: end },
+      status: { [Op.in]: [PaymentStatus.PAID, PaymentStatus.PARTIAL] },
+      cancelled_at: null,
+    };
     if (center_id) where.center_id = center_id;
 
     const payments = await this.paymentModel.findAll({ where, raw: true });
@@ -876,6 +895,7 @@ export class PaymentService {
     let kartaCount = 0;
     let kartaAmount = 0;
     let clickCount = 0;
+    let clickAmount = 0;
     let otherCount = 0;
     let count = 0;
 
@@ -901,8 +921,10 @@ export class PaymentService {
         kartaAmount += amount;
         totalCard += amount;
       } else if (p.payment_type === 'click') {
+        // Click is an electronic transfer: it never lands in the cash drawer.
         clickCount++;
-        totalCash += amount;
+        clickAmount += amount;
+        totalCard += amount;
       } else {
         otherCount++;
         totalCash += amount;
@@ -923,6 +945,7 @@ export class PaymentService {
       karta_count: kartaCount,
       karta_amount: kartaAmount,
       click_count: clickCount,
+      click_amount: clickAmount,
       other_count: otherCount,
     };
   }

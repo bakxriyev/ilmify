@@ -1,3 +1,4 @@
+import { jwtSecret } from '../../config/secrets';
 import { Injectable, NotFoundException, ConflictException, UnauthorizedException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/sequelize';
 import { Op } from 'sequelize';
@@ -46,7 +47,7 @@ export class ParentService {
 
     const access_token = jwt.sign(
       { sub: parent.id, id: parent.id, type: 'parent', phone_number: parent.phone_number },
-      'secret123',
+      jwtSecret(),
       { expiresIn: '7d' },
     );
 

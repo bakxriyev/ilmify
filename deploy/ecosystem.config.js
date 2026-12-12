@@ -25,29 +25,6 @@ module.exports = {
       instances: 1, // on a 4+ core server: 'max' with exec_mode 'cluster' (crons stay in instance 0)
       max_memory_restart: '600M',
       env: { NODE_ENV: 'production' },
-    },
-    {
-      name: 'web',
-      cwd: path.join(root, 'ilmify_frontend'),
-      script: 'node_modules/next/dist/bin/next',
-      args: 'start -p 3300 -H 127.0.0.1',
-      max_memory_restart: '400M',
-      env: { NODE_ENV: 'production' },
-    },
-    {
-      name: 'admin',
-      cwd: path.join(root, 'admin-page'),
-      script: 'node_modules/next/dist/bin/next',
-      args: 'start -p 3100 -H 127.0.0.1',
-      max_memory_restart: '400M',
-      env: { NODE_ENV: 'production' },
-    },
-    {
-      name: 'bot',
-      cwd: path.join(root, 'bot'),
-      script: 'index.js',
-      max_memory_restart: '200M',
-      env: { NODE_ENV: 'production', ...envFile(path.join(root, 'bot', '.env')) }, // BACKEND_URL, SERVICE_API_KEY
-    },
+    }
   ],
 };

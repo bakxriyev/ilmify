@@ -234,8 +234,16 @@ async create(@Body() createGroupDto: CreateGroupDto, @Req() req?: any) {
       },
     },
   })
-  async getGroupStudents(@Param('id', ParseIntPipe) id: number) {
-    const students = await this.groupService.getGroupStudents(id);
+  async getGroupStudents(@Param('id', ParseIntPipe) id: number, @Req() req: any) {
+    const rows = await this.groupService.getGroupStudents(id);
+    // Classmates and parents see names and photos, never each other's passwords.
+    const learner = req?.user?.principal === 'student' || req?.user?.principal === 'parent';
+    const students = learner
+      ? rows.map((s: any) => {
+          const { password, ...rest } = typeof s?.toJSON === 'function' ? s.toJSON() : s;
+          return rest;
+        })
+      : rows;
     return {
       groupId: id,
       students,

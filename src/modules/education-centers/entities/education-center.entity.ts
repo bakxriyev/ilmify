@@ -57,7 +57,7 @@ export class EducationCenterModel extends Model {
   salary_visible: boolean;
 
   @Column({ type: DataType.JSON, defaultValue: {} })
-  features: Record<string, boolean>;
+  features: Record<string, any>;
 
   @Column({ type: DataType.DECIMAL(15, 2), defaultValue: 0 })
   server_cost: number;

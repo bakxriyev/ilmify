@@ -1,20 +1,42 @@
-import { Controller, Post, Body, Param, Get, Patch, Delete, UseInterceptors, UploadedFile } from '@nestjs/common';
-import { StoryService } from './story.service';
+import { Controller, Post, Body, Param, Get, Patch, Delete, Query, Req, UseInterceptors, UploadedFile, ForbiddenException, BadRequestException } from '@nestjs/common';
+import { StoryService, type Viewer } from './story.service';
 import { CreateStoryDto } from './dto/create-story.dto';
-import { LikeStoryDto } from './dto/like-story.dto';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { diskStorage } from 'multer';
 import { extname } from 'path';
 import { ApiConsumes, ApiBody, ApiTags, ApiOperation } from '@nestjs/swagger';
+
+const upload = FileInterceptor('file', {
+  storage: diskStorage({
+    destination: './uploads/stories',
+    filename: (req, file, cb) => {
+      const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9);
+      cb(null, `${file.fieldname}-${uniqueSuffix}${extname(file.originalname).toLowerCase()}`);
+    },
+  }),
+  fileFilter: (req, file, cb) => {
+    if (!/^(image\/(jpe?g|png|webp|gif)|video\/(mp4|quicktime|webm|ogg|x-msvideo))$/.test(file.mimetype)) {
+      cb(new BadRequestException('Faqat rasm yoki video fayl qabul qilinadi!'), false);
+    } else cb(null, true);
+  },
+  limits: { fileSize: 50 * 1024 * 1024 },
+});
+
+const viewer = (req: any): Viewer => ({ kind: String(req.user?.principal ?? req.user?.type ?? ''), id: Number(req.user?.sub ?? req.user?.id) });
+
+/** Only the center's admins post stories; everyone in the center watches and likes them. */
+function assertAdmin(req: any) {
+  const kind = req.user?.principal;
+  if (kind !== 'admin' && kind !== 'super_admin') throw new ForbiddenException('Storyni faqat o‘quv markaz administratori qo‘sha oladi');
+}
 
 @ApiTags('Stories')
 @Controller('stories')
 export class StoryController {
   constructor(private readonly storyService: StoryService) {}
 
-  // 🔹 Create story with file upload
   @Post()
-  @ApiOperation({ summary: 'Yangi story yaratish (rasm/video bilan)' })
+  @ApiOperation({ summary: 'Yangi story yaratish (rasm/video va matn bilan)' })
   @ApiConsumes('multipart/form-data')
   @ApiBody({
     schema: {
@@ -22,74 +44,54 @@ export class StoryController {
       properties: {
         file: { type: 'string', format: 'binary' },
         title: { type: 'string', example: 'Yangi Story' },
-        description: { type: 'string', example: 'Story ta’rifi' },
+        description: { type: 'string', example: 'Story matni' },
       },
-      required: ['file', 'title'],
+      required: ['file'],
     },
   })
-  @UseInterceptors(
-    FileInterceptor('file', {
-      storage: diskStorage({
-        destination: './uploads/stories',
-        filename: (req, file, cb) => {
-          const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9);
-          cb(null, `${file.fieldname}-${uniqueSuffix}${extname(file.originalname)}`);
-        },
-      }),
-      fileFilter: (req, file, cb) => {
-        if (!file.mimetype.match(/\/(jpg|jpeg|png|mp4|mov|avi|webm|ogg)$/)) {
-          cb(new Error('Faqat rasm yoki video fayl qabul qilinadi!'), false);
-        } else {
-          cb(null, true);
-        }
-      },
-      limits: { fileSize: 50 * 1024 * 1024 }, // 50MB
-    }),
-  )
-  createStory(@UploadedFile() file: Express.Multer.File, @Body() dto: CreateStoryDto) {
-    const fileName = file.filename; // faqat file nomi
-    return this.storyService.createStory({ ...dto, media_url: fileName });
+  @UseInterceptors(upload)
+  createStory(@Req() req: any, @UploadedFile() file: Express.Multer.File, @Body() dto: CreateStoryDto) {
+    assertAdmin(req);
+    if (!file) throw new BadRequestException('Rasm yoki video majburiy');
+    return this.storyService.createStory({ ...dto, media_url: file.filename }, req.center_id);
   }
 
-  // 🔹 Update story
   @Patch(':id')
-  update(@Param('id') id: string, @Body() dto: Partial<CreateStoryDto>) {
-    return this.storyService.updateStory(+id, dto);
+  @UseInterceptors(upload)
+  update(@Req() req: any, @Param('id') id: string, @UploadedFile() file: Express.Multer.File, @Body() dto: Partial<CreateStoryDto>) {
+    assertAdmin(req);
+    return this.storyService.updateStory(+id, dto, file?.filename);
   }
 
-  // 🔹 Delete story
   @Delete(':id')
-  delete(@Param('id') id: string) {
+  delete(@Req() req: any, @Param('id') id: string) {
+    assertAdmin(req);
     return this.storyService.deleteStory(+id);
   }
 
-  // 🔹 Like story
   @Post(':id/like')
-  like(@Param('id') id: string, @Body() dto: LikeStoryDto) {
-    return this.storyService.likeStory(+id, dto);
+  like(@Req() req: any, @Param('id') id: string) {
+    return this.storyService.setLike(+id, viewer(req), true);
   }
 
-  // 🔹 Unlike story
   @Post(':id/unlike')
-  unlike(@Param('id') id: string, @Body() dto: LikeStoryDto) {
-    return this.storyService.unlikeStory(+id, dto);
+  unlike(@Req() req: any, @Param('id') id: string) {
+    return this.storyService.setLike(+id, viewer(req), false);
   }
 
-  // 🔹 Add view
-  @Post(':id/view/:viewerId')
-  addView(@Param('id') id: string, @Param('viewerId') viewerId: string) {
-    return this.storyService.addView(+id, +viewerId);
+  /** The viewer is whoever is signed in; the old `/view/:viewerId` form ignores its id. */
+  @Post([':id/view', ':id/view/:viewerId'])
+  addView(@Req() req: any, @Param('id') id: string) {
+    return this.storyService.addView(+id, viewer(req));
   }
 
-  // 🔹 Get all stories
   @Get()
-  getAll() {
-    return this.storyService.getAllStories();
+  getAll(@Req() req: any, @Query('page') page?: string, @Query('limit') limit?: string) {
+    return this.storyService.getAllStories(viewer(req), page ? Number(page) : undefined, limit ? Number(limit) : undefined, req.center_id);
   }
 
-  // 🔹 Get single story
   @Get(':id')
-  getOne(@Param('id') id: string) {
-    return this.storyService.getStory(+id);
+  getOne(@Req() req: any, @Param('id') id: string) {
+    return this.storyService.getStory(+id, viewer(req));
   }
 }

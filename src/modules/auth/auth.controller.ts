@@ -107,7 +107,7 @@ export class AuthController {
     }
   })
   async logout(@Req() req: any) {
-    const studentId = req.user.sub;
+    const studentId = (req.user.id ?? req.user.sub);
     const jti = req.user.jti;
     const deviceId = req.user.deviceId;
     
@@ -130,7 +130,7 @@ export class AuthController {
     }
   })
   async logoutAll(@Req() req: any) {
-    const studentId = req.user.sub;
+    const studentId = (req.user.id ?? req.user.sub);
     return this.authService.logoutAllDevices(studentId);
   }
 
@@ -157,7 +157,7 @@ export class AuthController {
     }
   })
   async getSessions(@Req() req: any) {
-    const studentId = req.user.sub;
+    const studentId = (req.user.id ?? req.user.sub);
     return this.authService.getActiveSessions(studentId);
   }
 
@@ -180,7 +180,7 @@ export class AuthController {
     @Req() req: any,
     @Param('sessionId', ParseIntPipe) sessionId: number,
   ) {
-    const studentId = req.user.sub;
+    const studentId = (req.user.id ?? req.user.sub);
     return this.authService.removeSession(studentId, sessionId);
   }
 
@@ -245,7 +245,7 @@ export class AuthController {
     }
   })
   async getProfile(@Req() req: any) {
-    const studentId = req.user.sub;
+    const studentId = (req.user.id ?? req.user.sub);
     return this.authService.getProfile(studentId);
   }
 
@@ -255,7 +255,7 @@ export class AuthController {
   @Post('photo')
   @UseGuards(StudentAuthGuard)
   @ApiBearerAuth()
-  @UseInterceptors(FileInterceptor('photo'))
+  @UseInterceptors(FileInterceptor('photo', { limits: { fileSize: 8 * 1024 * 1024 } }))
   @ApiOperation({ summary: 'Upload student photo' })
   @ApiResponse({
     status: 200,
@@ -270,7 +270,15 @@ export class AuthController {
     @Req() req: any, 
     @UploadedFile() file: Express.Multer.File
   ) {
-    const studentId = req.user.sub;
+    const studentId = (req.user.id ?? req.user.sub);
     return this.authService.setPhoto(studentId, file);
+  }
+
+  @Delete('photo')
+  @UseGuards(StudentAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Remove student photo' })
+  async removePhoto(@Req() req: any) {
+    return this.authService.removePhoto((req.user.id ?? req.user.sub));
   }
 }

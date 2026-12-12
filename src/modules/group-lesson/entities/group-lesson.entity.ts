@@ -48,6 +48,17 @@ export class GroupLessonModel extends Model<GroupLessonModel> {
   @Column({ type: DataType.STRING, allowNull: true })
   weekdays: string;
 
+  /** lesson, holiday (no class, not billed), exam or revision. */
+  @Column({ type: DataType.STRING(12), allowNull: false, defaultValue: 'lesson' })
+  day_type: 'lesson' | 'holiday' | 'exam' | 'revision';
+
+  /** The homework unit taught that day (homework mode "units"). */
+  @Column({ type: DataType.INTEGER, allowNull: true })
+  lms_unit_id: number | null;
+
+  @Column({ type: DataType.STRING(200), allowNull: true })
+  day_note: string | null;
+
   @BelongsTo(() => GroupModel, 'group_id')
   group: GroupModel;
 

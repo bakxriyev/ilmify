@@ -1,4 +1,5 @@
-import { Injectable, NotFoundException, BadRequestException, Logger } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, Logger, Optional } from '@nestjs/common';
+import { FamilyService } from '../telegram-bot/family.service';
 import { InjectModel, InjectConnection } from '@nestjs/sequelize';
 import { Op, Sequelize, WhereOptions } from 'sequelize';
 import { QueryTypes } from 'sequelize';
@@ -41,6 +42,7 @@ export class PaymentService {
     private auditService: AuditService,
     private cacheService: CacheService,
     @InjectConnection() private sequelize: Sequelize,
+    @Optional() private readonly family?: FamilyService,
   ) {}
 
   async create(dto: CreatePaymentDto, user?: any) {
@@ -314,7 +316,7 @@ export class PaymentService {
     if (groupIds.length > 0) {
       const rows = await this.groupLessonModel.findAll({
         attributes: ['group_id', 'date'],
-        where: { group_id: groupIds, date: { [Op.gte]: monthStart, [Op.lt]: monthEnd } },
+        where: { group_id: groupIds, day_type: { [Op.ne]: 'holiday' }, date: { [Op.gte]: monthStart, [Op.lt]: monthEnd } },
         raw: true,
       }) as any[];
       for (const r of rows) {
@@ -414,7 +416,7 @@ export class PaymentService {
       const minSince = new Date(Math.min(...pending.map(p => p.since)));
       const rows = await this.groupLessonModel.findAll({
         attributes: ['group_id', 'date'],
-        where: { group_id: [...new Set(pending.map(p => p.groupId))], date: { [Op.gte]: minSince, [Op.lt]: now } },
+        where: { group_id: [...new Set(pending.map(p => p.groupId))], day_type: { [Op.ne]: 'holiday' }, date: { [Op.gte]: minSince, [Op.lt]: now } },
         raw: true,
       }) as any[];
       const byGroup = new Map<number, number[]>();
@@ -550,6 +552,7 @@ export class PaymentService {
     const totalLessonsInMonth = await this.groupLessonModel.count({
       where: {
         group_id: groupId,
+        day_type: { [Op.ne]: 'holiday' },
         date: { [Op.gte]: monthStart, [Op.lt]: monthEnd },
       },
     });
@@ -575,7 +578,7 @@ export class PaymentService {
         const joinDate = joinDateMap.get(Number(s.id))!;
         const key = Number(s.id);
         const count = await this.groupLessonModel.count({
-          where: { group_id: groupId, date: { [Op.gte]: joinDate, [Op.lt]: monthEnd } },
+          where: { group_id: groupId, day_type: { [Op.ne]: 'holiday' }, date: { [Op.gte]: joinDate, [Op.lt]: monthEnd } },
         });
         remainingLessonsMap.set(key, count);
       }
@@ -593,7 +596,7 @@ export class PaymentService {
         const leftDate = leftDateMap.get(Number(s.id))!;
         const key = Number(s.id);
         const count = await this.groupLessonModel.count({
-          where: { group_id: groupId, date: { [Op.gte]: monthStart, [Op.lt]: leftDate } },
+          where: { group_id: groupId, day_type: { [Op.ne]: 'holiday' }, date: { [Op.gte]: monthStart, [Op.lt]: leftDate } },
         });
         leftRemainingLessonsMap.set(key, count);
       }
@@ -965,7 +968,7 @@ export class PaymentService {
     const totalLessonsByGroup = new Map<number, number>();
     const lessonRows = await this.groupLessonModel.findAll({
       attributes: ['group_id', [Sequelize.fn('COUNT', Sequelize.col('id')), 'count']],
-      where: { group_id: groupIds, date: { [Op.gte]: monthStart, [Op.lt]: monthEnd } },
+      where: { group_id: groupIds, day_type: { [Op.ne]: 'holiday' }, date: { [Op.gte]: monthStart, [Op.lt]: monthEnd } },
       group: ['group_id'],
       raw: true,
     }) as any[];
@@ -1001,7 +1004,7 @@ export class PaymentService {
           const joinDate = new Date(rel.joined_date);
           if (Date.UTC(joinDate.getFullYear(), joinDate.getMonth(), joinDate.getDate()) > Date.UTC(year, month - 1, 1)) {
             const remainingLessons = await this.groupLessonModel.count({
-              where: { group_id: group.id, date: { [Op.gte]: joinDate, [Op.lt]: monthEnd } },
+              where: { group_id: group.id, day_type: { [Op.ne]: 'holiday' }, date: { [Op.gte]: joinDate, [Op.lt]: monthEnd } },
             });
             if (remainingLessons > 0) {
               amount = Math.round((monthlyPrice / totalLessonsInMonth) * remainingLessons);
@@ -1191,7 +1194,7 @@ export class PaymentService {
           EXTRACT(MONTH FROM date)::int as month,
           COUNT(*)::int as count
         FROM group_lessons
-        WHERE group_id = ANY($1::int[])
+        WHERE group_id = ANY($1::int[]) AND COALESCE(day_type, 'lesson') <> 'holiday'
         GROUP BY group_id, EXTRACT(YEAR FROM date), EXTRACT(MONTH FROM date)
       `, {
         bind: [groupIds],
@@ -1256,7 +1259,7 @@ export class PaymentService {
           effectivePrice = monthlyPrice;
           if (Date.UTC(joinedDate.getFullYear(), joinedDate.getMonth(), joinedDate.getDate()) > Date.UTC(year, month - 1, 1)) {
             const remainingLessons = await this.groupLessonModel.count({
-              where: { group_id: groupId, date: { [Op.gte]: joinedDate, [Op.lt]: monthEnd } },
+              where: { group_id: groupId, day_type: { [Op.ne]: 'holiday' }, date: { [Op.gte]: joinedDate, [Op.lt]: monthEnd } },
             });
             if (remainingLessons > 0) {
               effectivePrice = Math.round((monthlyPrice / totalLessons) * remainingLessons);
@@ -1266,7 +1269,7 @@ export class PaymentService {
           }
           if (leftDate && Date.UTC(leftDate.getFullYear(), leftDate.getMonth(), leftDate.getDate()) < monthEnd.getTime()) {
             const remainingLessons = await this.groupLessonModel.count({
-              where: { group_id: groupId, date: { [Op.gte]: monthStart, [Op.lt]: leftDate } },
+              where: { group_id: groupId, day_type: { [Op.ne]: 'holiday' }, date: { [Op.gte]: monthStart, [Op.lt]: leftDate } },
             });
             if (remainingLessons > 0) {
               effectivePrice = Math.min(effectivePrice, Math.round((monthlyPrice / totalLessons) * remainingLessons));
@@ -1381,6 +1384,162 @@ export class PaymentService {
     };
   }
 
+  /* ------------------------------------------------------------------------ */
+  /* Money that arrives online (Payme, Click, Uzum, Paynet, a card transfer    */
+  /* the admin confirmed). It is booked as ordinary payments, so reports,      */
+  /* debts and receipts see it like cash.                                     */
+  /* ------------------------------------------------------------------------ */
+
+  /**
+   * Books `amount` so'm for a student inside the caller's transaction: the months in
+   * `prefer` first, then the oldest debts, then (if anything is left) the coming months
+   * of the student's group as a prepayment. Returns the new payment ids.
+   */
+  async recordIncoming(
+    o: {
+      studentId: number;
+      amount: number;
+      paymentType: string;
+      note: string;
+      prefer?: { group_id: number; month: number; year: number }[];
+    },
+    transaction: any,
+  ): Promise<number[]> {
+    const amount = Math.round(Number(o.amount) * 100) / 100;
+    if (!(amount > 0)) return [];
+    // One booking at a time per student: two providers confirming at once must not
+    // both see the same month as unpaid.
+    await this.sequelize.query('SELECT pg_advisory_xact_lock(hashtext(:k))', {
+      replacements: { k: `incoming:${o.studentId}` },
+      transaction,
+    });
+    const student = await this.studentModel.findByPk(o.studentId, { transaction });
+    if (!student) throw new NotFoundException('Student topilmadi');
+    const centerId = student.center_id || null;
+    const info = await this.getStudentDebts(o.studentId);
+
+    const key = (g: number, m: number, y: number) => `${g}-${y}-${m}`;
+    const preferred = new Set((o.prefer || []).map((p) => key(Number(p.group_id), Number(p.month), Number(p.year))));
+    const debts = [...info.debts]
+      .filter((d: any) => d.group_id && d.amount > 0)
+      .sort((a: any, b: any) => {
+        const pa = preferred.has(key(a.group_id, a.month, a.year)) ? 0 : 1;
+        const pb = preferred.has(key(b.group_id, b.month, b.year)) ? 0 : 1;
+        return pa - pb || a.year - b.year || a.month - b.month;
+      });
+
+    const rows: { group_id: number | null; month: number; year: number; amount: number; status: PaymentStatus; note: string }[] = [];
+    let left = amount;
+    for (const d of debts as any[]) {
+      if (left <= 0) break;
+      const pay = Math.min(left, Number(d.amount));
+      rows.push({ group_id: d.group_id, month: d.month, year: d.year, amount: pay, status: pay >= Number(d.amount) ? PaymentStatus.PAID : PaymentStatus.PARTIAL, note: o.note });
+      left = Math.round((left - pay) * 100) / 100;
+    }
+
+    if (left > 0) {
+      // Prepayment: the coming months of the student's (first) active group.
+      const g = info.student_groups[0];
+      const group = g ? await this.groupModel.findByPk(g.id, { transaction }) : null;
+      const price = Number(group?.monthly_price) || 0;
+      if (group && price > 0) {
+        const now = new Date();
+        let month = now.getMonth() + 1;
+        let year = now.getFullYear();
+        for (let i = 0; i < 24 && left > 0; i++) {
+          const [row] = (await this.sequelize.query(
+            `SELECT COALESCE(SUM(amount), 0)::float AS paid FROM payments
+             WHERE student_id = :s AND group_id = :g AND month = :m AND year = :y
+               AND cancelled_at IS NULL AND status IN ('paid', 'partial')`,
+            { replacements: { s: o.studentId, g: group.id, m: month, y: year }, type: QueryTypes.SELECT, transaction },
+          )) as any[];
+          const already = Number(row?.paid || 0) + rows.filter((r) => r.group_id === Number(group.id) && r.month === month && r.year === year).reduce((s, r) => s + r.amount, 0);
+          const open = Math.max(0, price - already);
+          if (open > 0) {
+            const pay = Math.min(left, open);
+            rows.push({ group_id: Number(group.id), month, year, amount: pay, status: pay >= open ? PaymentStatus.PAID : PaymentStatus.PARTIAL, note: `${o.note} (oldindan)` });
+            left = Math.round((left - pay) * 100) / 100;
+          }
+          month += 1;
+          if (month > 12) { month = 1; year += 1; }
+        }
+      }
+      if (left > 0) {
+        const now = new Date();
+        rows.push({ group_id: null, month: now.getMonth() + 1, year: now.getFullYear(), amount: left, status: PaymentStatus.PAID, note: `${o.note} (ortiqcha summa)` });
+        left = 0;
+      }
+    }
+
+    const paidAt = new Date().toISOString();
+    const ids: number[] = [];
+    for (const r of rows) {
+      const p = await this.paymentModel.create({
+        student_id: o.studentId,
+        group_id: r.group_id,
+        amount: r.amount,
+        month: r.month,
+        year: r.year,
+        status: r.status,
+        paid_at: paidAt,
+        payment_type: o.paymentType,
+        note: r.note,
+        created_by: null,
+        center_id: centerId,
+      } as any, { transaction });
+      ids.push(Number(p.id));
+    }
+    await this.addToBalance(centerId, amount, transaction);
+    this.auditService.log({
+      admin_id: 0,
+      admin_name: o.paymentType,
+      action: 'create',
+      entity_type: 'payment',
+      entity_id: ids[0] || 0,
+      entity_name: `${student.first_name} ${student.last_name || ''}`.trim(),
+      description: `Onlayn to'lov: ${student.first_name} ${student.last_name || ''} | ${amount} so'm | ${o.paymentType} | ${o.note}`,
+      center_id: centerId,
+      details: { amount, payment_type: o.paymentType, payment_ids: ids },
+    });
+    return ids;
+  }
+
+  /** Undoes payments booked by `recordIncoming` (a provider reversed the money). */
+  async cancelIncoming(ids: number[], transaction: any) {
+    if (!ids?.length) return;
+    const rows = (await this.sequelize.query(
+      `UPDATE payments SET cancelled_at = NOW() WHERE id IN (:ids) AND cancelled_at IS NULL
+       RETURNING center_id, amount, status`,
+      { replacements: { ids }, type: QueryTypes.SELECT, transaction },
+    )) as any[];
+    const byCenter = new Map<number, number>();
+    for (const r of rows) {
+      if (r.status === PaymentStatus.UNPAID || !r.center_id) continue;
+      byCenter.set(Number(r.center_id), (byCenter.get(Number(r.center_id)) || 0) + Number(r.amount));
+    }
+    for (const [c, sum] of byCenter) await this.addToBalance(c, -sum, transaction);
+  }
+
+  /** After the booking committed: clear caches and tell the family (Telegram + in-app). */
+  async notifyIncoming(ids: number[]) {
+    if (!ids?.length) return;
+    try {
+      const payments = await this.paymentModel.findAll({
+        where: { id: ids },
+        include: [{ model: GroupModel, attributes: ['id', 'name', 'monthly_price'] }],
+      });
+      const first = payments[0];
+      if (!first) return;
+      this.cacheService.del(`cache:${first.center_id || 'global'}:/payments`);
+      const student = await this.studentModel.findByPk(first.student_id);
+      for (const p of payments) {
+        if (p.group_id) await this.notifyTelegramOnPayment(p, student, 'created');
+      }
+    } catch (e: any) {
+      this.logger.error(`notifyIncoming: ${e.message}`);
+    }
+  }
+
   private async notifyTelegramOnPayment(payment: any, student: any, action: 'created' | 'updated') {
     try {
       if (!payment || !student) return;
@@ -1484,6 +1643,11 @@ export class PaymentService {
             }
           }
         }
+      }
+
+      // The family's Telegram group (parents' chat with the center's bot).
+      if (message && this.family) {
+        await this.family.toFamilies(Number(centerId), studentId, message.replace('👤 Student:', '👤 Farzandingiz:'));
       }
 
       // In-app notification yuborish

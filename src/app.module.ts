@@ -109,11 +109,29 @@ import { PrinterAgentModel } from './modules/printer-agent/entities/printer-agen
 import { PrinterJobModel } from './modules/printer-agent/entities/printer-job.entity';
 import { TeacherCommissionModel } from './modules/teacher-commissions/entities/teacher-commission.entity';
 import { TeacherCommissionsModule } from './modules/teacher-commissions/teacher-commissions.module';
+import { OnlinePaymentsModule } from './modules/online-payments/online-payments.module';
 import { SecurityModule } from './common/security.module';
+
+import { FeaturesModule } from './modules/features/features.module';
+import { CoinLedgerModule } from './modules/coins/coins.module';
+import { HomeworkModule } from './modules/homework/homework.module';
+import { LmsModule } from './modules/lms/lms.module';
+import { MockModule } from './modules/mock/mock.module';
+import { IntakeModule } from './modules/intake/intake.module';
+/**
+ * Cron jobs (payment reminders, SMS, auto-notifications...) must run in ONE process only,
+ * or every copy of the backend sends the same SMS. CRON_ENABLED=true/false decides explicitly;
+ * otherwise PM2 cluster mode runs them in instance 0 and a single process always runs them.
+ */
+function runsCronJobs(): boolean {
+  if (process.env.CRON_ENABLED) return process.env.CRON_ENABLED === 'true';
+  const instance = process.env.NODE_APP_INSTANCE;
+  return instance === undefined || instance === '0';
+}
 
 @Module({
   imports: [
-    ScheduleModule.forRoot(),
+    ScheduleModule.forRoot({ cronJobs: runsCronJobs() }),
     SecurityModule,
     ConfigModule.forRoot({
       isGlobal: true,
@@ -144,12 +162,14 @@ import { SecurityModule } from './common/security.module';
              logging: isProd ? false : console.log,
              autoLoadModels: true,
              pool: {
-               max: 20,
+               // Per process. Several copies share Postgres' max_connections (default 100), so lower it there.
+               max: Number(process.env.DB_POOL_MAX) || 20,
                min: 2,
                acquire: 30000,
                idle: 10000,
              },
-             dialectOptions: isProd ? {
+             // SSL only when asked: a managed/remote Postgres needs it, one on the same server refuses it.
+             dialectOptions: process.env.DB_SSL === 'true' ? {
                ssl: { rejectUnauthorized: false },
              } : {},
            };
@@ -215,6 +235,13 @@ import { SecurityModule } from './common/security.module';
     AcademySettingsModule,
     PrinterAgentModule,
     TeacherCommissionsModule,
+    OnlinePaymentsModule,
+    FeaturesModule,
+    CoinLedgerModule,
+    HomeworkModule,
+    LmsModule,
+    MockModule,
+    IntakeModule,
   ],
   controllers: [
   ],

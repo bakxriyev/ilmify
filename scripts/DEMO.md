@@ -15,9 +15,23 @@ npm run seed:demo:remove   # butunlay o'chirish
 | Direktor (hamma bo'lim) | admin panel `/login` | `00 000 00 01` | `Demo2026` |
 | Admin (keng ruxsat) | admin panel `/login` | `00 000 00 02` | `demo1234` |
 | Kassir-admin (to'lov, student, davomat) | admin panel `/login` | `00 000 00 03` | `demo1234` |
-| O'qituvchi | o'qituvchi sayti | `+998000010001` (…10015 gacha) | `demo1234` |
+| O'qituvchi | o'qituvchi sayti | `+99800010001` (…`+99800010015` gacha) | `demo1234` |
 
 Student va ota-ona parollari tasodifiy. Ularni admin panelda student yoki ota-ona sahifasida ko'rish mumkin.
+
+## Mobil ilovalar uchun tayyor test hisoblari
+
+`ilmify_mobile` ilovalarini lokal backend bilan sinash uchun. Kirish oynasida `+998` dan keyingi raqamlarni yozasiz.
+
+| Ilova | Kim | `+998` dan keyin yoziladi | Parol |
+|---|---|---|---|
+| Ilmify O'quvchi | Ibrohim Sharipov (IELTS Intensive 7.0) | `002001678` | `291768` |
+| Ilmify Ustoz | Dilshod Karimov (2 ta guruh) | `00010001` | `demo1234` |
+| Ilmify Ota-ona | Nozima Sharipova (2 farzand: Ibrohim va Zafar) | `005000009` | `789267` |
+
+- Bu hisoblar faqat **lokal demo bazada** bor, `api.ilmify-edu.uz` da ishlamaydi. Ilovani `EXPO_PUBLIC_API_URL=http://<kompyuter IP>:4000` bilan ishga tushiring.
+- O'quvchi va ota-ona parollari tasodifiy: `npm run seed:demo:reset` dan keyin o'zgaradi. Yangisini admin panelda shu odamning sahifasidan oling.
+- Ota-onaning ikkinchi farzandi (Zafar) 27-oktabrda guruhdan chiqqan: "guruhda emas" holatini sinash uchun qulay.
 
 ## Nima yaratiladi
 

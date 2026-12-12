@@ -2,7 +2,9 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  Optional,
 } from '@nestjs/common';
+import { FamilyService } from '../telegram-bot/family.service';
 import { InjectModel } from '@nestjs/sequelize';
 import { AttendanceModel } from './model/attendence.entity';
 import { GroupLessonModel } from '../group-lesson/entities/group-lesson.entity';
@@ -29,6 +31,8 @@ export class AttendanceService {
 
     @InjectModel(GroupStudentModel)
     private groupStudentRepo: typeof GroupStudentModel,
+  
+    @Optional() private readonly family?: FamilyService,
   ) {}
 
   private normalizeDate(date: string) {
@@ -53,7 +57,7 @@ export class AttendanceService {
         `
         SELECT g.id AS group_id,
                (SELECT COUNT(*) FROM group_students gs
-                 WHERE gs.group_id = g.id AND gs.is_trial = false) AS students,
+                 WHERE gs.group_id = g.id AND gs.is_trial = false AND gs.left_date IS NULL) AS students,
                (SELECT COUNT(*) FROM attendances a
                  WHERE a.lesson_id IN (
                    SELECT l.id FROM group_lessons l
@@ -63,7 +67,7 @@ export class AttendanceService {
          WHERE (CAST(:center AS BIGINT) IS NULL OR g.center_id = CAST(:center AS BIGINT))
            AND EXISTS (
              SELECT 1 FROM group_lessons l
-              WHERE l.group_id = g.id AND l.date >= :start AND l.date < :end
+              WHERE l.group_id = g.id AND l.date >= :start AND l.date < :end AND l.day_type <> 'holiday'
            )
         `,
         {
@@ -129,6 +133,8 @@ export class AttendanceService {
       result.push(attendance);
     }
 
+    // Families in the parents' Telegram group hear about their children (never blocks the save).
+    void this.family?.attendanceSaved(Number(dto.lesson_id));
     return result;
   }
 

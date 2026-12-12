@@ -67,6 +67,30 @@ export class ChatMessageModel extends Model {
   @Column({ type: DataType.BIGINT, allowNull: true })
   file_size: number;
 
+  /** The message this one answers (same room). */
+  @Column({ type: DataType.BIGINT, allowNull: true })
+  reply_to_id: number;
+
+  @Column({ type: DataType.DATE, allowNull: true })
+  edited_at: Date;
+
+  /** Earlier versions, oldest first: [{ text, at }]. Only the group's teachers are shown this. */
+  @Column({ type: DataType.JSONB, allowNull: true })
+  edit_history: { text: string | null; at: string }[];
+
+  /** Soft delete: hidden from students, still visible (marked) to the group's teachers. */
+  @Column({ type: DataType.DATE, allowNull: true })
+  deleted_at: Date;
+
+  @Column({ type: DataType.BIGINT, allowNull: true })
+  deleted_by_id: number;
+
+  @Column({ type: DataType.STRING(16), allowNull: true })
+  deleted_by_type: string;
+
+  @Column({ type: DataType.STRING, allowNull: true })
+  deleted_by_name: string;
+
   @CreatedAt
   @Column({ type: DataType.DATE, allowNull: false, defaultValue: DataType.NOW })
   created_at: Date;

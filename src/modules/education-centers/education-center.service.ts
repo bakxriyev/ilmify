@@ -18,6 +18,7 @@ import { UpdateEducationCenterDto } from './dto/update-education-center.dto';
 import * as bcrypt from 'bcrypt';
 import { Op } from 'sequelize';
 
+import { FeaturesService } from '../features/features.service';
 @Injectable()
 export class EducationCenterService implements OnModuleInit {
   constructor(
@@ -105,7 +106,7 @@ export class EducationCenterService implements OnModuleInit {
       tariff_ends_at,
       trial_ends_at,
       call_center_enabled: false,
-      features: {},
+      features: FeaturesService.clean(dto.features),
     });
 
     if (dto.admin) {
@@ -128,6 +129,10 @@ export class EducationCenterService implements OnModuleInit {
     if (!center) throw new NotFoundException('Markaz topilmadi');
 
     const updateData: any = { ...dto };
+    if (dto.features !== undefined) {
+      // Merge: unknown flags (e.g. "demo") stay, the known ones are validated.
+      updateData.features = { ...((center.features as any) || {}), ...FeaturesService.clean(dto.features) };
+    }
 
     // Agar tariff o'zgartirilsa, narx va muddatni qayta hisoblash
     if (dto.tariff_id && dto.tariff_id !== center.tariff_id) {
@@ -335,6 +340,12 @@ export class EducationCenterService implements OnModuleInit {
 
   async getBranches(centerId: number) {
     return this.branchModel.findAll({ where: { center_id: centerId } });
+  }
+
+  async getBranch(branchId: number) {
+    const branch = await this.branchModel.findByPk(branchId);
+    if (!branch) throw new NotFoundException('Filial topilmadi');
+    return branch;
   }
 
   async removeBranch(branchId: number) {

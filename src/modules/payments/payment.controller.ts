@@ -173,8 +173,12 @@ export class PaymentController {
 
   @Get('debts/:studentId')
   @ApiOperation({ summary: "O'quvchining barcha qarzdorliklari" })
-  getStudentDebts(@Param('studentId') studentId: string, @Req() req?: any) {
-    return this.service.getStudentDebts(Number(studentId), req?.center_id);
+  async getStudentDebts(@Param('studentId') studentId: string, @Req() req?: any) {
+    const res: any = await this.service.getStudentDebts(Number(studentId), req?.center_id);
+    // The admin panel shows the login; the mobile apps of students and parents must not get it.
+    const kind = req?.user?.principal;
+    if (kind !== 'admin' && kind !== 'super_admin' && res?.student) delete res.student.password;
+    return res;
   }
 
   @Get('export')

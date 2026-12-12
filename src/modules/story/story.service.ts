@@ -1,33 +1,87 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { InjectModel } from '@nestjs/sequelize';
 import { StoryModel } from './entities/story.entity';
 import { StoryLikeModel } from './entities/story-like.entity';
 import { StoryViewModel } from './entities/story-view.entity';
 import { CreateStoryDto } from './dto/create-story.dto';
-import { LikeStoryDto } from './dto/like-story.dto';
 
+export type Viewer = { kind: string; id: number };
+const mediaType = (name?: string | null) => (name && /\.(mp4|mov|avi|webm|ogg)$/i.test(name) ? 'video' : 'image');
+
+/**
+ * A center's stories: a photo or video with a caption, posted by the center's admin.
+ * Rows carry the center's id, so the tenant hooks keep every reader inside their own center.
+ */
 @Injectable()
-export class StoryService {
+export class StoryService implements OnModuleInit {
+  private readonly logger = new Logger('StoryService');
   constructor(
     @InjectModel(StoryModel) private storyRepo: typeof StoryModel,
     @InjectModel(StoryLikeModel) private storyLikeRepo: typeof StoryLikeModel,
     @InjectModel(StoryViewModel) private storyViewRepo: typeof StoryViewModel,
   ) {}
 
-  // 🔹 Create story
-  async createStory(dto: CreateStoryDto) {
-    return this.storyRepo.create(dto as any);
+  async onModuleInit() {
+    const q = this.storyRepo.sequelize;
+    if (!q) return;
+    for (const sql of [
+      `ALTER TABLE stories ADD COLUMN IF NOT EXISTS center_id INTEGER`,
+      `ALTER TABLE stories ALTER COLUMN title SET DEFAULT ''`,
+      `CREATE INDEX IF NOT EXISTS stories_center_created ON stories (center_id, "createdAt" DESC)`,
+      `ALTER TABLE story_views ADD COLUMN IF NOT EXISTS viewer_type VARCHAR(16)`,
+      `CREATE INDEX IF NOT EXISTS story_views_story_viewer ON story_views (story_id, viewer_type, viewer_id)`,
+    ]) {
+      await q.query(sql).catch((e) => this.logger.warn(`Story schema: ${e.message}`));
+    }
   }
 
-  // 🔹 Update story
-  async updateStory(storyId: number, dto: Partial<CreateStoryDto>) {
+  private likeWhere(storyId: number, v: Viewer) {
+    return v.kind === 'teacher' ? { story_id: storyId, teacher_id: v.id } : { story_id: storyId, student_id: v.id };
+  }
+
+  private shape(s: StoryModel, v?: Viewer) {
+    const views = s.views ?? [];
+    const likes = s.likes ?? [];
+    return {
+      id: s.id,
+      title: s.title,
+      description: s.description,
+      media_url: s.media_url,
+      media_type: mediaType(s.media_url),
+      likes: likes.length,
+      views: views.length,
+      created_at: (s as any).createdAt,
+      updated_at: (s as any).updatedAt,
+      ...(v && v.kind !== 'admin' && v.kind !== 'super_admin'
+        ? {
+            seen: views.some((x) => Number(x.viewer_id) === v.id && (x.viewer_type ?? 'student') === v.kind),
+            liked: likes.some((x) => (v.kind === 'teacher' ? Number(x.teacher_id) === v.id : v.kind === 'student' && Number(x.student_id) === v.id)),
+          }
+        : {}),
+    };
+  }
+
+  async createStory(dto: CreateStoryDto & { media_url: string }, centerId?: number) {
+    const row = await this.storyRepo.create({
+      title: (dto.title ?? '').trim(),
+      description: dto.description ?? null,
+      media_url: dto.media_url,
+      center_id: centerId ?? null,
+    } as any);
+    return this.shape(row);
+  }
+
+  async updateStory(storyId: number, dto: Partial<CreateStoryDto>, fileName?: string) {
     const story = await this.storyRepo.findByPk(storyId);
     if (!story) throw new NotFoundException('Story topilmadi');
-    await story.update(dto);
-    return story;
+    const data: any = {};
+    if (dto.title !== undefined) data.title = String(dto.title).trim();
+    if (dto.description !== undefined) data.description = dto.description;
+    if (fileName) data.media_url = fileName;
+    await story.update(data);
+    return this.getStory(storyId);
   }
 
-  // 🔹 Delete story
   async deleteStory(storyId: number) {
     const story = await this.storyRepo.findByPk(storyId);
     if (!story) throw new NotFoundException('Story topilmadi');
@@ -35,89 +89,58 @@ export class StoryService {
     return { message: 'Story o‘chirildi', story_id: storyId };
   }
 
-  // 🔹 Like story
-  async likeStory(storyId: number, dto: LikeStoryDto) {
-    if (!dto.student_id && !dto.teacher_id) {
-      throw new BadRequestException('student_id yoki teacher_id majburiy');
-    }
-
+  /** Likes are for students and teachers (the table has no column for parents). */
+  async setLike(storyId: number, v: Viewer, on: boolean) {
     const story = await this.storyRepo.findByPk(storyId);
     if (!story) throw new NotFoundException('Story topilmadi');
-
-    // Duplicate oldini olish
-    const where: any = { story_id: storyId };
-    if (dto.student_id) where.student_id = dto.student_id;
-    if (dto.teacher_id) where.teacher_id = dto.teacher_id;
-
-    const existing = await this.storyLikeRepo.findOne({ where });
-
-    if (!existing) {
-      await this.storyLikeRepo.create({ story_id: storyId, ...dto });
+    if (v.kind === 'student' || v.kind === 'teacher') {
+      const where = this.likeWhere(storyId, v);
+      if (on) await this.storyLikeRepo.findOrCreate({ where, defaults: where as any });
+      else await this.storyLikeRepo.destroy({ where });
     }
-
-    const likesCount = await this.storyLikeRepo.count({ where: { story_id: storyId } });
-    return { story_id: storyId, likes: likesCount };
+    const likes = await this.storyLikeRepo.count({ where: { story_id: storyId } });
+    return { story_id: storyId, liked: on, likes };
   }
 
-  // 🔹 Unlike story
-  async unlikeStory(storyId: number, dto: LikeStoryDto) {
-    if (!dto.student_id && !dto.teacher_id) {
-      throw new BadRequestException('student_id yoki teacher_id majburiy');
-    }
-
-    const where: any = { story_id: storyId };
-    if (dto.student_id) where.student_id = dto.student_id;
-    if (dto.teacher_id) where.teacher_id = dto.teacher_id;
-
-    const deleted = await this.storyLikeRepo.destroy({ where });
-    const likesCount = await this.storyLikeRepo.count({ where: { story_id: storyId } });
-    return { story_id: storyId, deleted, likes: likesCount };
-  }
-
-  // 🔹 Add view
-  async addView(storyId: number, viewerId: number) {
+  async addView(storyId: number, v: Viewer) {
     const story = await this.storyRepo.findByPk(storyId);
     if (!story) throw new NotFoundException('Story topilmadi');
-
-    await this.storyViewRepo.findOrCreate({
-      where: { story_id: storyId, viewer_id: viewerId },
-      defaults: { story_id: storyId, viewer_id: viewerId },
-    });
-
-    const viewsCount = await this.storyViewRepo.count({ where: { story_id: storyId } });
-    return { story_id: storyId, views: viewsCount };
+    if (v.kind === 'student' || v.kind === 'teacher' || v.kind === 'parent') {
+      await this.storyViewRepo.findOrCreate({
+        where: { story_id: storyId, viewer_id: v.id, viewer_type: v.kind },
+        defaults: { story_id: storyId, viewer_id: v.id, viewer_type: v.kind } as any,
+      });
+    }
+    const views = await this.storyViewRepo.count({ where: { story_id: storyId } });
+    return { story_id: storyId, views };
   }
 
-  // 🔹 Get all stories
-  async getAllStories() {
-    const stories = await this.storyRepo.findAll({
+  /** Newest first. With `page` (admin panel) a paginated envelope; without it a plain list (apps). */
+  async getAllStories(v?: Viewer, page?: number, limit?: number, centerId?: number) {
+    const rows = await this.storyRepo.findAll({
       include: [StoryLikeModel, StoryViewModel],
+      order: [['createdAt', 'DESC']],
     });
-
-    return stories.map((s) => ({
-      id: s.id,
-      title: s.title,
-      description: s.description,
-      media_url: s.media_url,
-      likes: s.likes?.length || 0,
-      views: s.views?.length || 0,
-    }));
+    // The apps draw the story ring with the center's own name and logo.
+    const center = centerId ? await this.center(centerId) : null;
+    const list = rows.map((s) => ({ ...this.shape(s, v), center_name: center?.name ?? null, center_logo: center?.logo ? `uploads/centers/${center.logo}` : null }));
+    if (!page) return list;
+    const l = Math.min(Math.max(Number(limit) || 10, 1), 100);
+    const p = Math.max(Number(page) || 1, 1);
+    return { data: list.slice((p - 1) * l, p * l), total: list.length, page: p, limit: l, totalPages: Math.max(1, Math.ceil(list.length / l)) };
   }
 
-  // 🔹 Single story
-  async getStory(storyId: number) {
-    const story = await this.storyRepo.findByPk(storyId, {
-      include: [StoryLikeModel, StoryViewModel],
+  private async center(id: number): Promise<{ name: string; logo: string | null } | null> {
+    const rows: any[] = await this.storyRepo.sequelize!.query('SELECT name, logo FROM education_centers WHERE id = :id LIMIT 1', {
+      replacements: { id },
+      type: 'SELECT' as any,
     });
+    return rows[0] ?? null;
+  }
+
+  async getStory(storyId: number, v?: Viewer) {
+    const story = await this.storyRepo.findByPk(storyId, { include: [StoryLikeModel, StoryViewModel] });
     if (!story) throw new NotFoundException('Story topilmadi');
-
-    return {
-      id: story.id,
-      title: story.title,
-      description: story.description,
-      media_url: story.media_url,
-      likes: story.likes?.length || 0,
-      views: story.views?.length || 0,
-    };
+    return this.shape(story, v);
   }
 }

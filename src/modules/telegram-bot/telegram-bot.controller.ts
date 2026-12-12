@@ -1,14 +1,66 @@
 import { AllowService } from '../../common/public.decorator';
-import { Controller, Get, Put, Post, Delete, Param, Body, Query } from '@nestjs/common';
+import { Controller, Get, Put, Post, Delete, Param, Body, Query, Req } from '@nestjs/common';
 import { TelegramBotService } from './telegram-bot.service';
 import { BotManagerService } from './bot-manager.service';
+import { FamilyService } from './family.service';
 
 @Controller('telegram-bot')
 export class TelegramBotController {
   constructor(
     private readonly service: TelegramBotService,
     private readonly botManager: BotManagerService,
+    private readonly family: FamilyService,
   ) {}
+
+  /* ----- Parents' family group (the bot calls these with the service key) ----- */
+
+  @AllowService()
+  @Post(':centerId/family/lookup')
+  familyLookup(@Param('centerId') centerId: string, @Body() body: any) {
+    return this.family.lookup(Number(centerId), body);
+  }
+
+  @AllowService()
+  @Post(':centerId/family/link-child')
+  familyLinkChild(@Param('centerId') centerId: string, @Body() body: any) {
+    return this.family.linkChild(Number(centerId), body);
+  }
+
+  @AllowService()
+  @Post(':centerId/family/attach-parent')
+  familyAttachParent(@Param('centerId') centerId: string, @Body() body: any) {
+    return this.family.attachParent(Number(centerId), body);
+  }
+
+  @AllowService()
+  @Post(':centerId/family/unlink')
+  familyUnlink(@Param('centerId') centerId: string, @Body() body: any) {
+    return this.family.unlink(Number(centerId), body);
+  }
+
+  @AllowService()
+  @Post(':centerId/family/forget')
+  familyForget(@Param('centerId') centerId: string, @Body() body: any) {
+    return this.family.forgetChat(Number(centerId), Number(body?.chat_id));
+  }
+
+  @AllowService()
+  @Get(':centerId/family/children/:chatId')
+  familyChildren(@Param('centerId') centerId: string, @Param('chatId') chatId: string) {
+    return this.family.children(Number(centerId), Number(chatId));
+  }
+
+  /** Admin: families linked to the center's bot. */
+  @Get('family/list')
+  familyList(@Req() req: any) {
+    return this.family.adminList(req);
+  }
+
+  /** Admin: send this month's fee reminder now (normally the bot does it on the 1st). */
+  @Post('family/send-monthly')
+  familySendMonthly(@Req() req: any) {
+    return this.family.sendMonthly(this.family.assertAdmin(req));
+  }
 
   @AllowService()
   @Get('active-configs')

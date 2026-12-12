@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, ConflictException } from '@nestjs/common';
+import { Injectable, NotFoundException, ConflictException, BadRequestException, OnModuleInit, Logger } from '@nestjs/common';
 import { InjectModel, InjectConnection } from '@nestjs/sequelize';
 import { GroupModel } from './model/group.entity';
 import { TeacherModel } from '../teachers/model/teacher.model';
@@ -15,8 +15,38 @@ import { ChatRoomModel, ChatRoomType } from '../chat/entities/chat-room.entity';
 import { RoomModel } from '../rooms/entities/room.entity';
 import { AttendanceModel } from '../attendence/model/attendence.entity';
 
+/** CEFR levels an English group can have; seeded once into the shared levels table. */
+export const ENGLISH_LEVELS: { name: string; title: string; description: string }[] = [
+  { name: 'Beginner', title: 'A0', description: 'Noldan boshlovchilar' },
+  { name: 'Elementary', title: 'A1', description: 'Boshlang‘ich' },
+  { name: 'Pre-Intermediate', title: 'A2', description: 'O‘rta darajadan past' },
+  { name: 'Intermediate', title: 'B1', description: 'O‘rta' },
+  { name: 'Upper-Intermediate', title: 'B2', description: 'O‘rtadan yuqori' },
+  { name: 'Advanced', title: 'C1', description: 'Yuqori' },
+  { name: 'IELTS', title: 'IELTS', description: 'IELTS tayyorlov' },
+  { name: 'Kids', title: 'Kids', description: 'Bolalar uchun' },
+];
+
 @Injectable()
-export class GroupService {
+export class GroupService implements OnModuleInit {
+  private readonly log = new Logger('Groups');
+
+  async onModuleInit() {
+    const db = this.groupModel.sequelize!;
+    try {
+      await db.query(`ALTER TABLE groups ADD COLUMN IF NOT EXISTS subject VARCHAR(20)`);
+      await db.query(`UPDATE groups SET subject = 'english' WHERE subject IS NULL AND level_id IS NOT NULL`);
+      for (const [i, l] of ENGLISH_LEVELS.entries()) {
+        await db.query(
+          `INSERT INTO levels (name, title, description) SELECT :name, :title, :description WHERE NOT EXISTS (SELECT 1 FROM levels WHERE name = :name)`,
+          { replacements: { ...l, i } },
+        );
+      }
+    } catch (e: any) {
+      this.log.error(`schema: ${e?.message || e}`);
+    }
+  }
+
   constructor(
     @InjectModel(GroupModel)
     private readonly groupModel: typeof GroupModel,
@@ -50,7 +80,7 @@ export class GroupService {
 async create(createGroupDto: CreateGroupDto, center_id?: number): Promise<GroupModel> {
   // Guruh nomini tekshirish
   const existingGroup = await this.groupModel.findOne({
-    where: { name: createGroupDto.name },
+    where: { name: createGroupDto.name, ...(center_id ? { center_id } : {}), closed_at: null } as any,
   });
   if (existingGroup) {
     throw new ConflictException('Bunday nomli guruh allaqachon mavjud');
@@ -67,6 +97,11 @@ async create(createGroupDto: CreateGroupDto, center_id?: number): Promise<GroupM
     const supportTeacher = await this.teacherModel.findByPk(createGroupDto.support_teacher_id);
     if (!supportTeacher) throw new NotFoundException('Support teacher topilmadi');
   }
+
+  if (createGroupDto.subject === 'english' && !createGroupDto.level_id) {
+    throw new BadRequestException('Ingliz tili guruhi uchun levelni tanlang');
+  }
+  if (createGroupDto.subject === 'other') createGroupDto.level_id = undefined;
 
   // Level tekshirish
   if (createGroupDto.level_id) {

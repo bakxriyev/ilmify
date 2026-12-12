@@ -61,6 +61,10 @@ export class GroupModel extends Model {
   @Column({ type: DataType.DATEONLY, allowNull: true })
   closed_at: string;
 
+  /** 'english' groups carry a CEFR level (level_id); anything else is 'other'. */
+  @Column({ type: DataType.STRING(20), allowNull: true })
+  subject: string;
+
   // ✅ Timestamp columns (explicit definition is optional, but recommended)
   @CreatedAt
   @Column({ type: DataType.DATE, allowNull: false, defaultValue: DataType.NOW })

@@ -1,4 +1,4 @@
-import { IsString, IsNotEmpty, IsNumber, IsOptional, IsDateString, IsEnum } from 'class-validator';
+import { IsString, IsNotEmpty, IsNumber, IsOptional, IsDateString, IsEnum, IsIn } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
 
 export class CreateGroupDto {
@@ -16,6 +16,11 @@ export class CreateGroupDto {
   @IsNumber()
   @IsOptional()
   support_teacher_id?: number;
+
+  @ApiProperty({ description: "Fan: 'english' (level bilan) yoki 'other'", example: 'english', required: false })
+  @IsOptional()
+  @IsIn(['english', 'other'])
+  subject?: string;
 
   @ApiProperty({ description: 'Level ID', example: 1, required: false })
   @IsNumber()

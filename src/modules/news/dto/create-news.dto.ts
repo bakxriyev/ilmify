@@ -10,6 +10,9 @@ export class CreateNewsDto {
   @ApiProperty({ example: '2026-02-23', description: 'Optional news date', required: false })
   news_date?: Date;
 
-   @ApiProperty({ example: 'Media', description: 'News description' })
-  media_url:string;
+  @ApiProperty({ example: 'Matn', description: 'Alias of description (admin panel)', required: false })
+  content?: string;
+
+  @ApiProperty({ required: false })
+  media_url?: string;
 }

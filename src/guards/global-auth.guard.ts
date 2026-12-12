@@ -219,6 +219,14 @@ const TEACHER_READ_ONLY = ['students', 'groups', 'group-students', 'rooms', 'par
 const LEARNER_WRITABLE = [
   'chat', 'notifications', 'student-answers', 'exercise-results', 'unit-results', 'vocab-answers', 'vocab-result',
   'vocabulary-answer', 'tasks-answer', 'redo-incorrect-tasks', 'student-coins', 'shop', 'api/student-auth',
+  // Views and likes only: creating, editing and deleting stories checks for an admin in StoryController.
+  'stories',
+  // Paying their own debt and sending a transfer screenshot; the admin parts check for an admin in the controller.
+  'online-payments',
+  // Buying in the coin market, doing homework (both modes). Staff-only routes check roles in their services.
+  'coins', 'homework', 'lms', 'features',
+  // Booking a mock and its speaking time; staff-only mock routes check roles in MockService.
+  'mock',
 ];
 
 function area(path: string): string {

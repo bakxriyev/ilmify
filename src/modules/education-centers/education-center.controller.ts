@@ -64,7 +64,11 @@ export class EducationCenterController {
 
   @Delete('branches/:branchId')
   @ApiOperation({ summary: 'Filialni o\'chirish' })
-  removeBranch(@Param('branchId') branchId: string) {
+  async removeBranch(@Param('branchId') branchId: string, @Req() req: any) {
+    if (req.user?.principal !== 'super_admin') {
+      const b = await this.service.getBranch(Number(branchId));
+      ownCenter(req, b.center_id);
+    }
     return this.service.removeBranch(Number(branchId));
   }
 
@@ -93,14 +97,16 @@ export class EducationCenterController {
       }
     },
   }))
-  async uploadLogo(@Param('id') id: string, @UploadedFile() file: Express.Multer.File) {
+  async uploadLogo(@Param('id') id: string, @UploadedFile() file: Express.Multer.File, @Req() req: any) {
+    ownCenter(req, id);
     if (!file) throw new NotFoundException('Fayl yuklanmadi');
     return this.service.updateLogo(Number(id), file.filename);
   }
 
   @Delete(':id/logo')
   @ApiOperation({ summary: 'Markaz logotipini ochirish' })
-  async removeLogo(@Param('id') id: string) {
+  async removeLogo(@Param('id') id: string, @Req() req: any) {
+    ownCenter(req, id);
     return this.service.updateLogo(Number(id), null);
   }
 
@@ -123,13 +129,22 @@ export class EducationCenterController {
 
   @Get(':id')
   @ApiOperation({ summary: 'Markaz ma\'lumotlari' })
-  findOne(@Param('id') id: string) {
+  findOne(@Param('id') id: string, @Req() req: any) {
+    ownCenter(req, id);
     return this.service.findOne(Number(id));
   }
 
   @Patch(':id')
   @ApiOperation({ summary: 'Markazni yangilash' })
-  update(@Param('id') id: string, @Body() dto: UpdateEducationCenterDto) {
+  update(@Param('id') id: string, @Body() dto: UpdateEducationCenterDto, @Req() req: any) {
+    if (req.user?.principal !== 'super_admin') {
+      // A center admin edits only its own center's name and contacts; tariff, balance, status and
+      // switches belong to the super admin.
+      if (req.user?.principal !== 'admin' || Number(req.center_id) !== Number(id)) throw new ForbiddenException('Ruxsat yoʻq');
+      const own: UpdateEducationCenterDto = {};
+      for (const k of ['name', 'location', 'phone'] as const) if (dto[k] !== undefined) own[k] = dto[k];
+      return this.service.update(Number(id), own);
+    }
     return this.service.update(Number(id), dto);
   }
 
@@ -149,13 +164,21 @@ export class EducationCenterController {
 
   @Post(':id/branches')
   @ApiOperation({ summary: 'Filial qo\'shish' })
-  addBranch(@Param('id') id: string, @Body() dto: { name: string; location?: string; phone?: string }) {
+  addBranch(@Param('id') id: string, @Body() dto: { name: string; location?: string; phone?: string }, @Req() req: any) {
+    ownCenter(req, id);
     return this.service.addBranch(Number(id), dto);
   }
 
   @Get(':id/branches')
   @ApiOperation({ summary: 'Filiallar ro\'yxati' })
-  getBranches(@Param('id') id: string) {
+  getBranches(@Param('id') id: string, @Req() req: any) {
+    ownCenter(req, id);
     return this.service.getBranches(Number(id));
   }
+}
+
+/** Staff of a center reach only their own center; the super admin reaches any. */
+function ownCenter(req: any, id: string | number) {
+  if (req?.user?.principal === 'super_admin') return;
+  if (!req?.center_id || Number(req.center_id) !== Number(id)) throw new ForbiddenException('Ruxsat yoʻq');
 }

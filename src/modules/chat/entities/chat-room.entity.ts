@@ -15,6 +15,8 @@ import { ChatMessageModel } from "./chat-message.entity";
 export enum ChatRoomType {
   STUDENT = "student",
   PARENT = "parent",
+  /** One-to-one: a student and a teacher (usually the group's support teacher). */
+  DIRECT = "direct",
 }
 
 @Table({
@@ -22,12 +24,8 @@ export enum ChatRoomType {
   timestamps: true,
   createdAt: "created_at",
   updatedAt: "updated_at",
-  indexes: [
-    {
-      unique: true,
-      fields: ["group_id", "type"],
-    },
-  ],
+  // Uniqueness is two partial indexes (see ChatService.onModuleInit):
+  // one group room per (group_id, type), one direct room per (teacher_id, student_id).
 })
 export class ChatRoomModel extends Model {
   @Column({ type: DataType.BIGINT, autoIncrement: true, primaryKey: true })
@@ -43,6 +41,21 @@ export class ChatRoomModel extends Model {
     defaultValue: ChatRoomType.STUDENT,
   })
   type: ChatRoomType;
+
+  /** Group photo set by a teacher; the center's logo is shown when empty. */
+  @Column({ type: DataType.STRING, allowNull: true })
+  photo: string;
+
+  @Column({ type: DataType.BIGINT, allowNull: true })
+  pinned_message_id: number;
+
+  /** Direct rooms only. */
+  @Column({ type: DataType.BIGINT, allowNull: true })
+  student_id: number;
+
+  /** Direct rooms only. */
+  @Column({ type: DataType.BIGINT, allowNull: true })
+  teacher_id: number;
 
   @BelongsTo(() => GroupModel, { foreignKey: "group_id", as: "group" })
   group: GroupModel;

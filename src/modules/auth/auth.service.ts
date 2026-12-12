@@ -424,18 +424,60 @@ export class AuthService {
     return { message: 'Parol yangilandi' };
   }
 
+  /**
+   * The student's own profile photo. The file arrives in memory (no disk storage on the route), is
+   * checked to be a real image, written under uploads/students and stored as its bare file name,
+   * the way the admin's student form stores it.
+   */
   async setPhoto(studentId: number, file: Express.Multer.File) {
     const student = await this.studentModel.findByPk(studentId);
     if (!student) {
       throw new NotFoundException('Student topilmadi');
     }
+    if (!file?.buffer?.length) throw new BadRequestException('Rasm faylini tanlang');
+    if (file.size > 8 * 1024 * 1024) throw new BadRequestException('Rasm 8 MB dan katta bo‘lmasin');
+    const b = file.buffer;
+    const ext =
+      b[0] === 0xff && b[1] === 0xd8 ? '.jpg'
+      : b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 ? '.png'
+      : b.slice(0, 4).toString('ascii') === 'RIFF' && b.slice(8, 12).toString('ascii') === 'WEBP' ? '.webp'
+      : b.slice(4, 12).toString('ascii').startsWith('ftyphei') || b.slice(4, 12).toString('ascii').startsWith('ftypmif') ? '.heic'
+      : '';
+    if (!ext) throw new BadRequestException('Faqat JPG, PNG, WEBP yoki HEIC rasm yuklang');
+    const { mkdirSync, writeFileSync, unlinkSync, existsSync } = await import('fs');
+    const { join } = await import('path');
+    const dir = join(process.cwd(), 'uploads', 'students');
+    mkdirSync(dir, { recursive: true });
+    const fileName = `student-${studentId}-${Date.now()}${ext}`;
+    writeFileSync(join(dir, fileName), b);
+    const old = String(student.photo || '');
+    await student.update({ photo: fileName });
+    // The previous self-uploaded photo is no longer used.
+    if (/^student-\d+-\d+\.(jpg|png|webp|heic)$/.test(old)) {
+      const p = join(dir, old);
+      try {
+        if (existsSync(p)) unlinkSync(p);
+      } catch {}
+    }
+    return { message: 'Rasm yuklandi', photo: fileName, photo_url: `uploads/students/${fileName}` };
+  }
 
-    const fileName = `student_${studentId}_${Date.now()}_${file.originalname}`;
-    const filePath = `uploads/students/${fileName}`;
-
-    await student.update({ photo: filePath });
-
-    return { message: 'Rasm yuklandi', photo_url: filePath };
+  /** The student removes their photo. */
+  async removePhoto(studentId: number) {
+    const student = await this.studentModel.findByPk(studentId);
+    if (!student) throw new NotFoundException('Student topilmadi');
+    const old = String(student.photo || '');
+    await student.update({ photo: null } as any);
+    // Only files the student uploaded themselves; admin-uploaded photos stay on disk.
+    if (/^student-\d+-\d+\.(jpg|png|webp|heic)$/.test(old)) {
+      const { existsSync, unlinkSync } = await import('fs');
+      const { join } = await import('path');
+      const p = join(process.cwd(), 'uploads', 'students', old);
+      try {
+        if (existsSync(p)) unlinkSync(p);
+      } catch {}
+    }
+    return { message: 'Rasm o‘chirildi', photo: null };
   }
 
   async getProfile(studentId: number) {

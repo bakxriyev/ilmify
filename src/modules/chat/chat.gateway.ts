@@ -99,6 +99,18 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
       client.join(`user-${userKey}`);
 
+      // Tokens carry no names: look the person up once, for typing and presence events.
+      if (!existing.userName) {
+        const p = await this.chatService.person(userId, userType).catch(() => null);
+        if (p) {
+          existing.userName = p.name;
+          existing.userPhoto = p.photo || "";
+        }
+      }
+      (client as any).user.userName = existing.userName;
+      (client as any).user.userPhoto = existing.userPhoto;
+      this.chatService.touchPresence(userId, userType);
+
       this.server.emit("user_online", {
         userId,
         userType,
@@ -125,6 +137,7 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
       existing.socketIds.delete(client.id);
       if (existing.socketIds.size === 0) {
         this.onlineUsers.delete(userKey);
+        this.chatService.touchPresence(user.userId, user.userType);
         this.server.emit("user_offline", {
           userId: user.userId,
           userType: user.userType,
@@ -168,8 +181,9 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
         userType: m.userType,
         userName: m.userName,
         userPhoto: m.userPhoto,
+        role: m.role,
         isOnline: !!online,
-        lastSeen: online ? null : m.lastSeen,
+        lastSeen: online ? null : m.lastSeen ?? null,
       };
     });
 
@@ -190,7 +204,7 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
   @SubscribeMessage("send_message")
   async handleSendMessage(
     @ConnectedSocket() client: Socket,
-    @MessageBody() data: { roomId: number } & CreateMessageDto,
+    @MessageBody() data: { roomId: number; reply_to_id?: number } & CreateMessageDto,
   ) {
     const user = (client as any).user;
     if (!user) return;
@@ -211,9 +225,10 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
       senderType: user.userType,
       text: data.text,
       messageType: data.message_type || "text",
+      replyToId: data.reply_to_id ? Number(data.reply_to_id) : undefined,
     });
 
-    this.server.to(`room-${data.roomId}`).emit("new_message", message);
+    this.emitMessage(data.roomId, message);
     return message;
   }
 
@@ -242,19 +257,73 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
     const user = (client as any).user;
     if (!user) return;
 
-    await this.chatService.markAsRead(
+    if (!(await this.chatService.canAccessRoom(data.roomId, user.userId, user.userType))) return;
+    const added = await this.chatService.markAsRead(
       data.roomId,
       user.userId,
       user.userType,
       data.lastMessageId,
     );
+    this.emitRead(data.roomId, user.userId, user.userType, data.lastMessageId, added);
+  }
 
-    this.server.to(`room-${data.roomId}`).emit("message_read", {
-      roomId: data.roomId,
-      userId: user.userId,
-      userType: user.userType,
-      lastMessageId: data.lastMessageId,
-    });
+  /* ---------- broadcasts shared with the REST controller ---------- */
+
+  /** A new message reaches the open room and the unread badges of everyone in it. */
+  emitMessage(roomId: number, message: any) {
+    this.server?.to(`room-${roomId}`).emit("new_message", message);
+    this.notifyMembers(roomId);
+  }
+
+  /** Every member's chat list and badge refresh, wherever they are in the app. */
+  notifyMembers(roomId: number) {
+    this.chatService
+      .getRoomMembers(roomId)
+      .then((members) => {
+        for (const m of members) {
+          this.server?.to(`user-${this.getUserKey(m.userType, m.userId)}`).emit("inbox_changed", { roomId });
+        }
+      })
+      .catch(() => {});
+  }
+
+  emitUpdated(roomId: number, message: any) {
+    this.server?.to(`room-${roomId}`).emit("message_updated", message);
+    this.notifyMembers(roomId);
+  }
+
+  emitDeleted(payload: { roomId: number; messageId: number; deleted_at: any; deleted_by_name: string; unpinned?: boolean }) {
+    this.server?.to(`room-${payload.roomId}`).emit("message_deleted", payload);
+    if (payload.unpinned) this.server?.to(`room-${payload.roomId}`).emit("room_updated", { roomId: payload.roomId, pinned: null });
+    this.notifyMembers(payload.roomId);
+  }
+
+  emitRoom(roomId: number, patch: Record<string, unknown>) {
+    this.server?.to(`room-${roomId}`).emit("room_updated", { roomId, ...patch });
+    this.notifyMembers(roomId);
+  }
+
+  emitRead(roomId: number, userId: number, userType: string, lastMessageId: number, added = 1) {
+    if (added > 0) {
+      const online = this.onlineUsers.get(this.getUserKey(userType, userId));
+      this.server?.to(`room-${roomId}`).emit("message_read", {
+        roomId,
+        userId,
+        userType,
+        userName: online?.userName ?? "",
+        lastMessageId,
+        readAt: new Date(),
+      });
+    }
+    this.server?.to(`user-${this.getUserKey(userType, userId)}`).emit("inbox_changed", { roomId });
+  }
+
+  emitReaction(payload: { roomId: number; messageId: number; reactions: any[] }) {
+    this.server?.to(`room-${payload.roomId}`).emit("reaction_updated", payload);
+  }
+
+  isOnline(userType: string, userId: number): boolean {
+    return this.onlineUsers.has(this.getUserKey(userType, userId));
   }
 
   @SubscribeMessage("get_online_users")

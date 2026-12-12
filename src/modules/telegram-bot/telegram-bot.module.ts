@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { Global, Module } from '@nestjs/common';
 import { SequelizeModule } from '@nestjs/sequelize';
 import { TelegramBotModel } from './entities/telegram-bot.entity';
 import { TelegramChatModel } from './entities/telegram-chat.entity';
@@ -9,7 +9,10 @@ import { StudentModel } from '../students/model/student.entity';
 import { TelegramBotService } from './telegram-bot.service';
 import { TelegramBotController } from './telegram-bot.controller';
 import { BotManagerService } from './bot-manager.service';
+import { FamilyService } from './family.service';
 
+/** Global so attendance, payments and homework can tell families without importing this module. */
+@Global()
 @Module({
   imports: [
     SequelizeModule.forFeature([
@@ -22,7 +25,7 @@ import { BotManagerService } from './bot-manager.service';
     ]),
   ],
   controllers: [TelegramBotController],
-  providers: [TelegramBotService, BotManagerService],
-  exports: [TelegramBotService, BotManagerService],
+  providers: [TelegramBotService, BotManagerService, FamilyService],
+  exports: [TelegramBotService, BotManagerService, FamilyService],
 })
 export class TelegramBotModule {}

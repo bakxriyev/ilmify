@@ -1,5 +1,5 @@
 // PM2: keeps every part running, restarts it after a crash or a server reboot.
-// Usage on the server (from /var/www/ilmify):  pm2 start deploy/ecosystem.config.js && pm2 save
+// Usage on the server (from /var/www/ilmify/backend):  pm2 start deploy/ecosystem.config.js && pm2 save
 // Sized for a 2 GB / 2-core VPS: one backend process, memory caps so one part cannot starve the rest.
 const fs = require('fs');
 const path = require('path');
@@ -20,7 +20,7 @@ module.exports = {
   apps: [
     {
       name: 'backend',
-      cwd: path.join(root, 'backend'), // uploads/ is served relative to this folder
+      cwd: root, // uploads/ is served relative to this folder
       script: 'dist/src/main.js',
       instances: 1, // on a 4+ core server: 'max' with exec_mode 'cluster' (crons stay in instance 0)
       max_memory_restart: '600M',

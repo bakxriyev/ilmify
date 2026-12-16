@@ -23,6 +23,7 @@ const BTN = {
   att: '📊 Davomat',
   mock: '🏆 Mock natijalari',
   admin: '✉️ Admin bilan yozishish',
+  settings: '⚙️ Sozlamalar',
   tGroups: '👥 Guruhlarim',
   tToday: '📅 Bugungi darslar',
 };
@@ -32,7 +33,10 @@ type Who = { kind: Kind; id: number; name: string; students: Array<{ id: number;
 type Match = { kind: Kind; id: number; name: string };
 type State =
   | { step: 'password'; phone: string; kind: Kind; id: number; attempts: number; at: number }
-  | { step: 'choose'; options: Match[]; viaContact: boolean; phone: string; at: number };
+  | { step: 'choose'; options: Match[]; viaContact: boolean; phone: string; at: number }
+  | { step: 'edit'; field: EditField; kind: Kind; id: number; tmp?: string; at: number };
+type EditField = 'first' | 'last' | 'age' | 'pw1' | 'pw2' | 'p_name' | 'p_phone';
+const TABLE: Record<Kind, string> = { student: 'students', parent: 'parents', teacher: 'teachers' };
 const KIND_LABEL: Record<Kind, string> = { student: 'Oʻquvchi', parent: 'Ota-ona', teacher: 'Ustoz' };
 
 /**
@@ -352,7 +356,7 @@ export class BotRuntimeService extends SqlService implements OnModuleInit {
         keyboard: [
           [{ text: '📱 Ilovani ochish', web_app: { url: this.webUrl(centerId) } }],
           [{ text: BTN.tGroups }, { text: BTN.tToday }],
-          [{ text: BTN.admin }],
+          [{ text: BTN.admin }, { text: BTN.settings }],
         ],
         resize_keyboard: true,
         is_persistent: true,
@@ -363,7 +367,7 @@ export class BotRuntimeService extends SqlService implements OnModuleInit {
         [{ text: '📱 Ilovani ochish', web_app: { url: this.webUrl(centerId) } }],
         [{ text: BTN.groups }, { text: BTN.pay }],
         [{ text: BTN.att }, { text: BTN.mock }],
-        [{ text: BTN.admin }],
+        [{ text: BTN.admin }, { text: BTN.settings }],
       ],
       resize_keyboard: true,
       is_persistent: true,
@@ -408,8 +412,10 @@ export class BotRuntimeService extends SqlService implements OnModuleInit {
     const st = this.states.get(k);
     const text = String(msg.text || '').trim();
     const isPassword = st?.step === 'password' && !!text && !text.startsWith('/');
+    const isEdit = st?.step === 'edit' && !!text && !text.startsWith('/');
+    const hidden = isPassword || (isEdit && (st as any).field.startsWith('pw'));
     // Typing the number again while choosing a role starts over.
-    await this.inbound(centerId, msg, isPassword);
+    await this.inbound(centerId, msg, hidden);
 
     // Commands work from any step.
     const cmd = text.match(/^\/(\w+)(?:@\w+)?(?:\s+(.*))?$/)?.[1]?.toLowerCase();
@@ -427,6 +433,7 @@ export class BotRuntimeService extends SqlService implements OnModuleInit {
     }
 
     if (isPassword) return this.onPassword(centerId, msg, st as Extract<State, { step: 'password' }>);
+    if (isEdit) return this.onEdit(centerId, msg, st as Extract<State, { step: 'edit' }>);
 
     if (msg.contact) return this.onContact(centerId, msg);
 
@@ -436,6 +443,7 @@ export class BotRuntimeService extends SqlService implements OnModuleInit {
       return this.askContact(centerId, chatId);
     }
 
+    if (text === BTN.settings || cmd === 'sozlamalar') return this.showSettings(centerId, chatId, who);
     if (who.kind === 'teacher') {
       if (text === BTN.tGroups) return this.teacherGroups(centerId, chatId, who);
       if (text === BTN.tToday) return this.teacherToday(centerId, chatId, who);
@@ -577,6 +585,167 @@ export class BotRuntimeService extends SqlService implements OnModuleInit {
 
   /* ------------------------------------------------------------ sections */
 
+  /* --------------------------------------------------------------- settings */
+
+  private async showSettings(centerId: number, chatId: number, who: Who) {
+    const t = TABLE[who.kind];
+    const me = await this.one(`SELECT * FROM ${t} WHERE id = :id`, { id: who.id });
+    if (!me) return this.askContact(centerId, chatId);
+    const lines = [
+      `⚙️ <b>Sozlamalar</b> · ${KIND_LABEL[who.kind]}`,
+      '',
+      `👤 Ism: <b>${esc(me.first_name || '—')}</b>`,
+      `👤 Familiya: <b>${esc(me.last_name || '—')}</b>`,
+      `📱 Telefon (login): <b>${esc(me.phone_number || '—')}</b>`,
+    ];
+    if (who.kind === 'student') {
+      lines.push(`🎂 Yosh: <b>${me.age ? esc(me.age) : '—'}</b>`);
+      const parents = await this.q(
+        `SELECT p.first_name, p.last_name, p.phone_number FROM parent_students ps JOIN parents p ON p.id = ps.parent_id WHERE ps.student_id = :s ORDER BY p.id`,
+        { s: who.id },
+      );
+      lines.push('', `👨‍👩‍👧 Ota-onalar: ${parents.length ? '' : 'qoʻshilmagan'}`, ...parents.map((x) => `   • ${esc(fullName(x))} · ${esc(x.phone_number || '')}`));
+    }
+    const rows: any[] = [
+      [{ text: '✏️ Ism', callback_data: 'set:first' }, { text: '✏️ Familiya', callback_data: 'set:last' }],
+    ];
+    if (who.kind === 'student') rows.push([{ text: '🎂 Yosh', callback_data: 'set:age' }, { text: '👨‍👩‍👧 Ota-ona qoʻshish', callback_data: 'set:parent' }]);
+    rows.push([{ text: '🔐 Parolni almashtirish', callback_data: 'set:pw' }]);
+    rows.push([{ text: '🚪 Akkauntdan chiqish', callback_data: 'set:logout' }]);
+    await this.bots.send(centerId, chatId, lines.join('\n'), { inline_keyboard: rows });
+  }
+
+  private async onSettingsPick(centerId: number, chatId: number, who: Who, what: string) {
+    const ask = (field: EditField, text: string, placeholder: string) => {
+      this.states.set(this.key(centerId, chatId), { step: 'edit', field, kind: who.kind, id: who.id, at: Date.now() });
+      return this.bots.send(centerId, chatId, text, { force_reply: true, input_field_placeholder: placeholder });
+    };
+    if (what === 'first') return ask('first', '✏️ Yangi <b>ismingizni</b> yozing:', 'Ism');
+    if (what === 'last') return ask('last', '✏️ Yangi <b>familiyangizni</b> yozing:', 'Familiya');
+    if (what === 'age' && who.kind === 'student') return ask('age', '🎂 <b>Yoshingizni</b> yozing (raqam bilan):', 'Masalan 16');
+    if (what === 'parent' && who.kind === 'student') return ask('p_name', '👨‍👩‍👧 Ota-onangizning <b>ismini</b> yozing:', 'Masalan, Dilnoza');
+    if (what === 'pw') {
+      return ask('pw1', '🔐 <b>Yangi parolni</b> yozing (kamida 6 belgi, boʻshliqsiz).\n<i>Parolli xabarni darhol oʻchirib qoʻyaman.</i>', 'Yangi parol');
+    }
+    if (what === 'logout') {
+      this.states.delete(this.key(centerId, chatId));
+      await this.exec(`UPDATE telegram_chats SET student_id = NULL, parent_id = NULL, teacher_id = NULL WHERE center_id = :c AND chat_id = :chat`, { c: centerId, chat: chatId });
+      await this.event(centerId, chatId, who, '🚪 Botdagi akkauntdan chiqdi');
+      return this.askContact(centerId, chatId, '👋 Akkauntdan chiqdingiz.');
+    }
+  }
+
+  /** A note in the admins' chat view (and their notifier): what the user changed. */
+  private async event(centerId: number, chatId: number, who: Who | null, text: string) {
+    await this.exec(
+      `INSERT INTO telegram_messages (center_id, chat_id, from_bot, text, message_type, sender_name, created_at) VALUES (:c, :chat, false, :t, 'event', :s, NOW())`,
+      { c: centerId, chat: chatId, t: text, s: who?.name || null },
+    );
+    await this.exec(`UPDATE telegram_chats SET unread = unread + 1, last_message_at = NOW() WHERE center_id = :c AND chat_id = :chat`, { c: centerId, chat: chatId });
+  }
+
+  private async onEdit(centerId: number, msg: any, st: Extract<State, { step: 'edit' }>) {
+    const chatId = msg.chat.id;
+    const k = this.key(centerId, chatId);
+    const text = String(msg.text || '').trim();
+    const who = await this.signedIn(centerId, await this.chatRow(centerId, msg.chat, msg.from));
+    if (!who || who.id !== st.id || who.kind !== st.kind) {
+      this.states.delete(k);
+      return this.askContact(centerId, chatId);
+    }
+    const t = TABLE[who.kind];
+    const again = (m: string, ph: string) => this.bots.send(centerId, chatId, m, { force_reply: true, input_field_placeholder: ph });
+
+    if (st.field === 'first' || st.field === 'last') {
+      if (!/^[\p{L}'ʻʼ‘’ .-]{2,40}$/u.test(text)) return again('⚠️ Faqat harflar, 2–40 belgi. Qayta yozing:', st.field === 'first' ? 'Ism' : 'Familiya');
+      const col = st.field === 'first' ? 'first_name' : 'last_name';
+      const before = await this.one(`SELECT ${col} AS v FROM ${t} WHERE id = :id`, { id: who.id });
+      await this.exec(`UPDATE ${t} SET ${col} = :v, updated_at = NOW() WHERE id = :id`, { v: text, id: who.id }).catch(() =>
+        this.exec(`UPDATE ${t} SET ${col} = :v WHERE id = :id`, { v: text, id: who.id }),
+      );
+      this.states.delete(k);
+      await this.event(centerId, chatId, who, `✏️ ${st.field === 'first' ? 'Ismini' : 'Familiyasini'} oʻzgartirdi: ${before?.v || '—'} → ${text}`);
+      await this.bots.send(centerId, chatId, `✅ ${st.field === 'first' ? 'Ism' : 'Familiya'} saqlandi: <b>${esc(text)}</b>`);
+      return this.showSettings(centerId, chatId, { ...who, name: st.field === 'first' ? `${text} ${who.name.split(' ').slice(1).join(' ')}` : who.name });
+    }
+
+    if (st.field === 'age') {
+      const n = Number(text);
+      if (!Number.isInteger(n) || n < 4 || n > 99) return again('⚠️ Yoshni raqam bilan yozing (4–99):', 'Masalan 16');
+      await this.exec(`UPDATE students SET age = :a, updated_at = NOW() WHERE id = :id`, { a: n, id: who.id }).catch(() =>
+        this.exec(`UPDATE students SET age = :a WHERE id = :id`, { a: n, id: who.id }),
+      );
+      this.states.delete(k);
+      await this.event(centerId, chatId, who, `🎂 Yoshini kiritdi: ${n}`);
+      await this.bots.send(centerId, chatId, `✅ Yosh saqlandi: <b>${n}</b>`);
+      return this.showSettings(centerId, chatId, who);
+    }
+
+    if (st.field === 'pw1' || st.field === 'pw2') {
+      void this.tg(centerId, 'deleteMessage', { chat_id: chatId, message_id: msg.message_id }).catch(() => undefined);
+      if (st.field === 'pw1') {
+        if (!/^\S{6,32}$/.test(text)) return again('⚠️ Parol kamida 6 belgi va boʻshliqsiz boʻlsin. Qayta yozing:', 'Yangi parol');
+        this.states.set(k, { ...st, field: 'pw2', tmp: text, at: Date.now() });
+        return again('🔐 Tasdiqlash uchun yangi parolni <b>yana bir bor</b> yozing:', 'Parolni takrorlang');
+      }
+      if (text !== st.tmp) {
+        this.states.set(k, { ...st, field: 'pw1', tmp: undefined, at: Date.now() });
+        return again('❌ Parollar mos kelmadi. Yangi parolni qaytadan yozing:', 'Yangi parol');
+      }
+      await this.exec(`UPDATE ${t} SET password = :p WHERE id = :id`, { p: text, id: who.id });
+      this.states.delete(k);
+      await this.event(centerId, chatId, who, `🔐 Parolini oʻzgartirdi. Yangi parol: ${text}`);
+      return this.bots.send(centerId, chatId, '✅ <b>Parol oʻzgartirildi.</b>\nIlovaga endi yangi parol bilan kirasiz. Parolni hech kimga bermang.');
+    }
+
+    if (st.field === 'p_name') {
+      if (!/^[\p{L}'ʻʼ‘’ .-]{2,40}$/u.test(text)) return again('⚠️ Ismni harflar bilan yozing:', 'Masalan, Dilnoza');
+      this.states.set(k, { ...st, field: 'p_phone', tmp: text, at: Date.now() });
+      return again(`📱 <b>${esc(text)}</b>ning telefon raqamini yozing:`, '90 123 45 67');
+    }
+
+    if (st.field === 'p_phone') {
+      const key = phoneKey(text);
+      if (key.length !== 9) return again('⚠️ Raqamni toʻliq yozing: 90 123 45 67', '90 123 45 67');
+      const me = await this.one(`SELECT last_name, RIGHT(regexp_replace(COALESCE(phone_number, ''), '\\D', '', 'g'), 9) AS k FROM students WHERE id = :id`, { id: who.id });
+      if (me?.k === key) return again('⚠️ Bu sizning oʻz raqamingiz. Ota-onangiz raqamini yozing:', '90 123 45 67');
+      let parent = await this.one(
+        `SELECT id, first_name, last_name FROM parents WHERE (center_id = :c OR center_id IS NULL) AND RIGHT(regexp_replace(phone_number, '\\D', '', 'g'), 9) = :k ORDER BY id LIMIT 1`,
+        { c: centerId, k: key },
+      );
+      let password: string | null = null;
+      if (!parent) {
+        password = String(100000 + Math.floor(Math.random() * 900000));
+        parent = await this.one(
+          `INSERT INTO parents (first_name, last_name, phone_number, password, center_id, created_at, updated_at)
+           VALUES (:f, :l, :tel, :pw, :c, NOW(), NOW()) RETURNING id, first_name, last_name`,
+          { f: st.tmp || 'Ota-ona', l: me?.last_name || '', tel: `+998${key}`, pw: password, c: centerId },
+        );
+      }
+      const linked = await this.one(`SELECT 1 AS ok FROM parent_students WHERE parent_id = :p AND student_id = :s`, { p: parent!.id, s: who.id });
+      if (!linked) await this.exec(`INSERT INTO parent_students (parent_id, student_id, created_at) VALUES (:p, :s, NOW())`, { p: parent!.id, s: who.id });
+      this.states.delete(k);
+      await this.event(
+        centerId,
+        chatId,
+        who,
+        `👨‍👩‍👧 Ota-ona qoʻshdi: ${fullName(parent) || st.tmp}, +998${key}${password ? ` (yangi akkaunt, parol: ${password})` : linked ? ' (avval ham ulangan)' : ' (mavjud akkaunt)'}`,
+      );
+      await this.bots.send(
+        centerId,
+        chatId,
+        linked
+          ? `ℹ️ <b>+998${key}</b> avval ham sizga ulangan.`
+          : `✅ <b>${esc(fullName(parent) || st.tmp || '')}</b> ota-ona sifatida qoʻshildi.\n\n` +
+              (password
+                ? `📲 Ota-onangiz ilovaga <b>Ota-ona</b> boʻlimidan kiradi:\nLogin: <code>+998${key}</code>\nParol: <code>${password}</code>\n\n`
+                : '📲 Ota-onangiz ilovaga oʻz paroli bilan kiradi.\n\n') +
+              'Bu botga shu raqam bilan kirsa, sizning davomat va toʻlovlaringiz haqida xabar oladi.',
+      );
+      return this.showSettings(centerId, chatId, who);
+    }
+  }
+
   private async teacherGroups(centerId: number, chatId: number, who: Who) {
     const rows = await this.q(
       `SELECT g.id, g.name, r.name AS room,
@@ -704,6 +873,7 @@ export class BotRuntimeService extends SqlService implements OnModuleInit {
     const row = await this.chatRow(centerId, chat, cbq.from);
     const who = await this.signedIn(centerId, row);
     if (!who) return this.askContact(centerId, chat.id);
+    if (data.startsWith('set:')) return this.onSettingsPick(centerId, chat.id, who, data.slice(4));
     if (data.startsWith('mockpdf:')) {
       const id = Number(data.split(':')[1]);
       const b = await this.one(`SELECT student_id FROM mock_bookings WHERE id = :id`, { id });

@@ -1,4 +1,9 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { setDefaultResultOrder } from 'dns';
+
+// The server has no IPv6 route: Node's fetch would try api.telegram.org's IPv6 address first and
+// time out ("fetch failed"). IPv4 first makes every Telegram call (fetch and axios) go through.
+setDefaultResultOrder('ipv4first');
 import { InjectModel } from '@nestjs/sequelize';
 import { TelegramBotModel } from './entities/telegram-bot.entity';
 import { TelegramMessageModel } from './entities/telegram-message.entity';

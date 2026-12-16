@@ -13,6 +13,8 @@ import { GroupModel } from '../groups/model/group.entity';
 import { GroupStudentModel } from '../group_student_model';
 import { Op, QueryTypes } from 'sequelize';
 import { MarkLessonAttendanceDto } from './dto/mark-attendance.dto';
+import { scopedBranchId } from '../../common/tenant-context';
+import { localDateStr } from '../../common/time';
 
 @Injectable()
 export class AttendanceService {
@@ -48,9 +50,10 @@ export class AttendanceService {
   yozuvlari soni guruhning (probniy bo'lmagan) studentlari soni bilan solishtiriladi.
   */
   async todayStatus(date: string, center_id?: number) {
-    const start = this.normalizeDate(date || new Date().toISOString());
+    const start = this.normalizeDate(date || localDateStr());
     if (isNaN(start.getTime())) throw new BadRequestException("Sana noto'g'ri");
     const end = new Date(start.getTime() + 24 * 60 * 60 * 1000);
+    const branch = scopedBranchId() ?? null;
 
     const rows: Array<{ group_id: string; students: string; marked: string }> =
       await this.groupRepo.sequelize!.query(
@@ -65,13 +68,14 @@ export class AttendanceService {
                  )) AS marked
           FROM groups g
          WHERE (CAST(:center AS BIGINT) IS NULL OR g.center_id = CAST(:center AS BIGINT))
+           AND (CAST(:branch AS BIGINT) IS NULL OR g.branch_id = CAST(:branch AS BIGINT))
            AND EXISTS (
              SELECT 1 FROM group_lessons l
               WHERE l.group_id = g.id AND l.date >= :start AND l.date < :end AND l.day_type <> 'holiday'
            )
         `,
         {
-          replacements: { start, end, center: center_id || null },
+          replacements: { start, end, center: center_id || null, branch },
           type: QueryTypes.SELECT,
         },
       );
@@ -94,6 +98,11 @@ export class AttendanceService {
 
     if (!lesson) {
       throw new NotFoundException('Lesson topilmadi');
+    }
+
+    const group = await this.groupRepo.findByPk(lesson.group_id);
+    if (!group) {
+      throw new NotFoundException('Group topilmadi');
     }
 
     const result = [];
@@ -181,6 +190,11 @@ export class AttendanceService {
   OYLIK DAVOMAT GRID (barcha studentlar + barcha darslar)
   */
   async monthlyGrid(group_id: number, year: number, month: number) {
+    const group = await this.groupRepo.findByPk(group_id);
+    if (!group) {
+      throw new NotFoundException('Group topilmadi');
+    }
+
     const start = new Date(Date.UTC(year, month - 1, 1));
     const end = new Date(Date.UTC(year, month, 1));
 
@@ -222,7 +236,7 @@ export class AttendanceService {
         attributes: ['student_id', 'joined_date'],
       });
       for (const gs of groupStudents) {
-        studentJoinDates[Number(gs.student_id)] = gs.joined_date ? new Date(gs.joined_date).toISOString().split('T')[0] : '';
+        studentJoinDates[Number(gs.student_id)] = gs.joined_date ? localDateStr(new Date(gs.joined_date)) : '';
       }
     } catch {}
 

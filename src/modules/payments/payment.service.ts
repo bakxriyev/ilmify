@@ -497,7 +497,11 @@ export class PaymentService {
     const group = await this.groupModel.findByPk(groupId, {
       attributes: ['id', 'name', 'monthly_price', 'closed_at'],
     });
-    const monthlyPrice = Number(group?.monthly_price) || 0;
+    if (!group) {
+      return [];
+    }
+
+    const monthlyPrice = Number(group.monthly_price) || 0;
     const groupClosedAt = group?.closed_at;
 
     // Agar guruh yopilgan bo'lsa va target oy yopilgan oydan keyin bo'lsa, bo'sh qaytaramiz
@@ -610,6 +614,8 @@ export class PaymentService {
     }
 
     const result = reportStudents.map((s) => {
+      const rowJoinDate = joinDateMap.get(Number(s.id));
+      const rowLeftDate = leftDateMap.get(Number(s.id));
       const studentPayments = payments.filter(p => Number(p.student_id) === Number(s.id));
       // Faqat haqiqiy to'langan to'lovlar hisobga olinadi (UNPAID avto-yozuvlar emas)
       const settledPayments = studentPayments.filter(p =>
@@ -665,8 +671,8 @@ export class PaymentService {
         paid_amount: paidAmount,
         debt,
         overdue_days: status === PaymentStatus.PAID ? 0 : overdueDays,
-        joined_date: joinDateMap.get(Number(s.id))?.toISOString().split('T')[0] || null,
-        left_date: leftDateMap.get(Number(s.id))?.toISOString().split('T')[0] || null,
+        joined_date: rowJoinDate ? localDateStr(rowJoinDate) : null,
+        left_date: rowLeftDate ? localDateStr(rowLeftDate) : null,
       };
     });
 

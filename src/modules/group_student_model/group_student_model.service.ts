@@ -12,11 +12,71 @@ import { UpdateGroupStudentDto } from './dto';
 import { QueryGroupStudentDto } from './dto';
 import { Op } from 'sequelize';
 import { ChatRoomModel, ChatRoomType } from '../chat/entities/chat-room.entity';
+import { scopedBranchId, scopedCenterId } from '../../common/tenant-context';
 
 @Injectable()
 export class GroupStudentService {
   private get studentModel(): typeof StudentModel {
     return this.sequelize.model('StudentModel') as typeof StudentModel;
+  }
+
+  private get groupModel(): typeof GroupModel {
+    return this.sequelize.model('GroupModel') as typeof GroupModel;
+  }
+
+  private groupScope(extra: Record<string, any> = {}) {
+    const centerId = scopedCenterId();
+    const branchId = scopedBranchId();
+    return {
+      ...extra,
+      ...(centerId ? { center_id: centerId } : {}),
+      ...(branchId ? { branch_id: branchId } : {}),
+    };
+  }
+
+  private studentScope(extra: Record<string, any> = {}) {
+    const centerId = scopedCenterId();
+    const branchId = scopedBranchId();
+    return {
+      ...extra,
+      ...(centerId ? { center_id: centerId } : {}),
+      ...(branchId ? { branch_id: branchId } : {}),
+    };
+  }
+
+  private parentScope() {
+    const centerId = scopedCenterId();
+    return centerId ? { center_id: centerId } : {};
+  }
+
+  private async requireGroup(groupId: number): Promise<GroupModel> {
+    const group = await this.groupModel.findByPk(groupId);
+    if (!group) {
+      throw new NotFoundException('Guruh topilmadi');
+    }
+    return group;
+  }
+
+  private async requireStudent(studentId: number): Promise<StudentModel> {
+    const student = await this.studentModel.findByPk(studentId);
+    if (!student) {
+      throw new NotFoundException('Student topilmadi');
+    }
+    return student;
+  }
+
+  private async requireStudents(studentIds: number[]): Promise<number[]> {
+    const uniqueIds = [...new Set(studentIds.map(Number))];
+    if (uniqueIds.length === 0) return [];
+    const students = await this.studentModel.findAll({
+      where: { id: { [Op.in]: uniqueIds } },
+    });
+    if (students.length !== uniqueIds.length) {
+      const found = new Set(students.map((s) => Number(s.id)));
+      const missing = uniqueIds.filter((id) => !found.has(id));
+      throw new NotFoundException(`Student topilmadi: ${missing.join(', ')}`);
+    }
+    return uniqueIds;
   }
 
   constructor(
@@ -30,6 +90,9 @@ export class GroupStudentService {
   ) {}
 
   async create(createGroupStudentDto: CreateGroupStudentDto): Promise<GroupStudentModel> {
+    await this.requireGroup(createGroupStudentDto.group_id);
+    await this.requireStudent(createGroupStudentDto.student_id);
+
     const existingRelation = await this.groupStudentModel.findOne({
       where: {
         group_id: createGroupStudentDto.group_id,
@@ -72,13 +135,14 @@ export class GroupStudentService {
     const offset = (page - 1) * limit;
 
     const whereClause: any = {};
-    const includeWhere: any = {};
 
     if (group_id) {
+      await this.requireGroup(group_id);
       whereClause.group_id = group_id;
     }
 
     if (student_id) {
+      await this.requireStudent(student_id);
       whereClause.student_id = student_id;
     }
 
@@ -86,17 +150,25 @@ export class GroupStudentService {
       {
         model: GroupModel,
         as: 'group',
-        where: group_name ? { name: { [Op.iLike]: `%${group_name}%` } } : undefined,
+        required: true,
+        where: this.groupScope(
+          group_name ? { name: { [Op.iLike]: `%${group_name}%` } } : {},
+        ),
       },
       {
         model: StudentModel,
         as: 'student',
-        where: student_name ? { 
-          [Op.or]: [
-            { first_name: { [Op.iLike]: `%${student_name}%` } },
-            { last_name: { [Op.iLike]: `%${student_name}%` } },
-          ]
-        } : undefined,
+        required: true,
+        where: this.studentScope(
+          student_name
+            ? {
+                [Op.or]: [
+                  { first_name: { [Op.iLike]: `%${student_name}%` } },
+                  { last_name: { [Op.iLike]: `%${student_name}%` } },
+                ],
+              }
+            : {},
+        ),
       },
     ];
 
@@ -127,8 +199,18 @@ export class GroupStudentService {
   async findOne(id: number): Promise<GroupStudentModel> {
     const groupStudent = await this.groupStudentModel.findByPk(id, {
       include: [
-        { model: GroupModel, as: 'group' },
-        { model: StudentModel, as: 'student' },
+        {
+          model: GroupModel,
+          as: 'group',
+          required: true,
+          where: this.groupScope(),
+        },
+        {
+          model: StudentModel,
+          as: 'student',
+          required: true,
+          where: this.studentScope(),
+        },
       ],
     });
 
@@ -140,12 +222,15 @@ export class GroupStudentService {
   }
 
   async findByGroupId(groupId: number): Promise<GroupStudentModel[]> {
+    await this.requireGroup(groupId);
     const rows = await this.groupStudentModel.findAll({
       where: { group_id: groupId },
       include: [
         {
           model: StudentModel,
           as: 'student',
+          required: true,
+          where: this.studentScope(),
           include: [{
             model: ParentStudentModel,
             as: 'parent_links',
@@ -153,6 +238,8 @@ export class GroupStudentService {
             include: [{
               model: ParentModel,
               as: 'parent',
+              required: false,
+              where: this.parentScope(),
               attributes: ['id', 'first_name', 'last_name', 'phone_number'],
             }],
           }],
@@ -168,10 +255,16 @@ export class GroupStudentService {
   }
 
   async findByStudentId(studentId: number): Promise<GroupStudentModel[]> {
+    await this.requireStudent(studentId);
     return await this.groupStudentModel.findAll({
       where: { student_id: studentId },
       include: [
-        { model: GroupModel, as: 'group' },
+        {
+          model: GroupModel,
+          as: 'group',
+          required: true,
+          where: this.groupScope(),
+        },
       ],
       order: [['joined_date', 'DESC']],
     });
@@ -179,6 +272,13 @@ export class GroupStudentService {
 
   async update(id: number, updateGroupStudentDto: UpdateGroupStudentDto): Promise<GroupStudentModel> {
     const groupStudent = await this.findOne(id);
+
+    if (updateGroupStudentDto.group_id) {
+      await this.requireGroup(updateGroupStudentDto.group_id);
+    }
+    if (updateGroupStudentDto.student_id) {
+      await this.requireStudent(updateGroupStudentDto.student_id);
+    }
 
     if (updateGroupStudentDto.group_id || updateGroupStudentDto.student_id) {
       const newGroupId = updateGroupStudentDto.group_id || groupStudent.group_id;
@@ -208,6 +308,8 @@ export class GroupStudentService {
   }
 
   async removeByGroupAndStudent(groupId: number, studentId: number): Promise<void> {
+    await this.requireGroup(groupId);
+    await this.requireStudent(studentId);
     const groupStudent = await this.groupStudentModel.findOne({
       where: {
         group_id: groupId,
@@ -231,58 +333,79 @@ export class GroupStudentService {
     if (!studentIds || studentIds.length === 0) {
       throw new BadRequestException('studentIds array is required');
     }
+    await this.requireGroup(groupId);
+    const uniqueIds = await this.requireStudents(studentIds);
     const joinDate = joined_date ? new Date(joined_date) : new Date();
-    const results = [];
 
-    for (const studentId of studentIds) {
-      const existing = await this.groupStudentModel.findOne({
-        where: {
-          group_id: groupId,
-          student_id: studentId,
-        },
-      });
-
-      if (!existing) {
-        const created = await this.groupStudentModel.create({
-          group_id: groupId,
-          student_id: studentId,
-          joined_date: joinDate,
+    return this.sequelize.transaction(async (transaction) => {
+      const results = [];
+      for (const studentId of uniqueIds) {
+        const existing = await this.groupStudentModel.findOne({
+          where: {
+            group_id: groupId,
+            student_id: studentId,
+          },
+          transaction,
         });
-        results.push(created);
-      } else if (existing.left_date) {
-        await existing.update({ joined_date: joinDate, left_date: null });
-        results.push(existing);
+
+        if (!existing) {
+          const created = await this.groupStudentModel.create({
+            group_id: groupId,
+            student_id: studentId,
+            joined_date: joinDate,
+          }, { transaction });
+          results.push(created);
+        } else if (existing.left_date) {
+          await existing.update({ joined_date: joinDate, left_date: null }, { transaction });
+          results.push(existing);
+        }
       }
-
-    }
-
-    return results;
+      return results;
+    });
   }
 
   async bulkRemoveStudentsFromGroup(groupId: number, studentIds: number[]): Promise<void> {
-    await this.groupStudentModel.update(
-      { left_date: new Date() },
-      {
-        where: {
-          group_id: groupId,
-          student_id: { [Op.in]: studentIds },
-          left_date: null,
-        },
-      },
-    );
+    if (!studentIds || studentIds.length === 0) return;
+    await this.requireGroup(groupId);
+    const uniqueIds = await this.requireStudents(studentIds);
 
-    await StudentModel.update(
-      { group_id: null },
-      { where: { id: { [Op.in]: studentIds }, group_id: groupId } },
-    );
+    await this.sequelize.transaction(async (transaction) => {
+      await this.groupStudentModel.update(
+        { left_date: new Date() },
+        {
+          where: {
+            group_id: groupId,
+            student_id: { [Op.in]: uniqueIds },
+            left_date: null,
+          },
+          transaction,
+        },
+      );
+
+      await StudentModel.update(
+        { group_id: null },
+        { where: { id: { [Op.in]: uniqueIds }, group_id: groupId }, transaction },
+      );
+    });
   }
 
   async findAllTrial() {
     return this.groupStudentModel.findAll({
       where: { is_trial: true, left_date: null },
       include: [
-        { model: GroupModel, as: 'group', include: [{ model: LevelModel, as: 'level' }] },
-        { model: StudentModel, as: 'student' },
+        {
+          model: GroupModel,
+          as: 'group',
+          required: true,
+          where: this.groupScope(),
+          include: [{ model: LevelModel, as: 'level' }],
+        },
+        {
+          model: StudentModel,
+          as: 'student',
+          required: true,
+          where: this.studentScope(),
+        },
       ],
       order: [['joined_date', 'DESC']],
     });
@@ -295,6 +418,7 @@ export class GroupStudentService {
   }
 
   async getGroupStats(groupId: number) {
+    await this.requireGroup(groupId);
     const totalStudents = await this.groupStudentModel.count({
       where: { group_id: groupId, left_date: null },
     });
@@ -316,6 +440,7 @@ export class GroupStudentService {
   }
 
   async bulkUpdateJoinDate(groupId: number, joined_date: string): Promise<{ updated: number }> {
+    await this.requireGroup(groupId);
     const [updated] = await this.groupStudentModel.update(
       { joined_date },
       { where: { group_id: groupId, left_date: null } },
@@ -350,15 +475,12 @@ export class GroupStudentService {
       throw new BadRequestException('Studentlar allaqachon shu guruhda');
     }
 
-    const GroupModelCtor = this.sequelize.model('GroupModel') as any;
     const StudentModelCtor = this.sequelize.model('StudentModel') as any;
     const PaymentModelCtor = this.sequelize.model('PaymentModel') as any;
     const TransferHistoryModelCtor = this.sequelize.model('TransferHistoryModel') as any;
 
-    const fromGroup = await GroupModelCtor.findByPk(fromGroupId);
-    if (!fromGroup) throw new NotFoundException('Hozirgi guruh topilmadi');
-    const toGroup = await GroupModelCtor.findByPk(toGroupId);
-    if (!toGroup) throw new NotFoundException('Yangi guruh topilmadi');
+    const fromGroup = await this.requireGroup(fromGroupId);
+    const toGroup = await this.requireGroup(toGroupId);
 
     const activeRelations = await this.groupStudentModel.findAll({
       where: { group_id: fromGroupId, left_date: null },

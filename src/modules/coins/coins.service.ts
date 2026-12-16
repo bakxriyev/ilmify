@@ -306,6 +306,11 @@ export class CoinsService extends SqlService implements OnModuleInit {
     });
   }
 
+  /** The admin's own center (throws for anyone else). */
+  adminCenter(req: any): number {
+    return this.assertAdmin(req);
+  }
+
   async adminProducts(req: any) {
     const c = this.assertAdmin(req);
     return this.productsOf(c);

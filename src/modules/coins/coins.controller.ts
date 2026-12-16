@@ -77,6 +77,24 @@ export class CoinsController {
     return this.svc.adminProducts(req);
   }
 
+  /* The center's own admin runs its market too: same product rules as the super admin, own center only. */
+  @Post('admin/products')
+  @UseInterceptors(productImage)
+  adminCreate(@Req() req: any, @Body() body: any, @UploadedFile() file?: Express.Multer.File) {
+    return this.svc.createProduct(this.svc.adminCenter(req), body, file);
+  }
+
+  @Patch('admin/products/:id')
+  @UseInterceptors(productImage)
+  adminUpdate(@Req() req: any, @Param('id', ParseIntPipe) id: number, @Body() body: any, @UploadedFile() file?: Express.Multer.File) {
+    return this.svc.updateProduct(this.svc.adminCenter(req), id, body, file);
+  }
+
+  @Delete('admin/products/:id')
+  adminRemove(@Req() req: any, @Param('id', ParseIntPipe) id: number) {
+    return this.svc.deleteProduct(this.svc.adminCenter(req), id);
+  }
+
   /* --------------------------------------------- super admin: the market */
   @SuperAdminOnly()
   @Get('super/centers/:cid/products')

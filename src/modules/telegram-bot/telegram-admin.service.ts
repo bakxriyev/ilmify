@@ -48,6 +48,7 @@ export class TelegramAdminService extends SqlService {
       `SELECT
          (SELECT COUNT(DISTINCT chat_id) FROM telegram_chats WHERE center_id = :c AND student_id IS NOT NULL) AS students,
          (SELECT COUNT(DISTINCT chat_id) FROM telegram_chats WHERE center_id = :c AND parent_id IS NOT NULL) AS parents,
+         (SELECT COUNT(DISTINCT chat_id) FROM telegram_chats WHERE center_id = :c AND teacher_id IS NOT NULL) AS teachers,
          (SELECT COUNT(DISTINCT chat_id) FROM telegram_chats WHERE center_id = :c AND COALESCE(chat_type, 'private') = 'private') AS chats,
          (SELECT COUNT(*) FROM telegram_class_links WHERE center_id = :c AND kind = 'class' AND group_id IS NOT NULL) AS classes,
          (SELECT COUNT(DISTINCT chat_id) FROM telegram_family_links WHERE center_id = :c) AS families,
@@ -114,7 +115,8 @@ export class TelegramAdminService extends SqlService {
     const s = String(search || '').trim().toLowerCase();
     const rows = await this.q(
       `SELECT c.chat_id::text AS chat_id, COALESCE(c.chat_type, 'private') AS chat_type, c.title, c.first_name, c.last_name, c.username,
-              c.unread, c.is_active, c.student_id, c.parent_id, c.created_at,
+              c.unread, c.is_active, c.student_id, c.parent_id, c.teacher_id, c.created_at,
+              t.first_name AS t_first, t.last_name AS t_last, t.phone_number AS t_phone,
               s.first_name AS s_first, s.last_name AS s_last, s.phone_number AS s_phone, s.photo AS s_photo,
               p.first_name AS p_first, p.last_name AS p_last, p.phone_number AS p_phone,
               m.text AS last_text, m.message_type AS last_type, m.from_bot AS last_from_bot, m.created_at AS last_at,
@@ -123,26 +125,27 @@ export class TelegramAdminService extends SqlService {
          FROM (SELECT DISTINCT ON (chat_id) * FROM telegram_chats WHERE center_id = :c ORDER BY chat_id, id) c
          LEFT JOIN students s ON s.id = c.student_id
          LEFT JOIN parents p ON p.id = c.parent_id
+         LEFT JOIN teachers t ON t.id = c.teacher_id
          LEFT JOIN LATERAL (SELECT text, message_type, from_bot, created_at FROM telegram_messages
                              WHERE center_id = :c AND chat_id = c.chat_id ORDER BY created_at DESC, id DESC LIMIT 1) m ON true
          LEFT JOIN telegram_class_links cl ON cl.center_id = :c AND cl.chat_id = c.chat_id
          LEFT JOIN groups g ON g.id = cl.group_id
         WHERE (:t = '' OR COALESCE(c.chat_type, 'private') = :t)
-          AND (:s = '' OR LOWER(CONCAT_WS(' ', c.title, c.first_name, c.last_name, c.username, s.first_name, s.last_name, s.phone_number, p.first_name, p.last_name, p.phone_number)) LIKE :like)
+          AND (:s = '' OR LOWER(CONCAT_WS(' ', c.title, c.first_name, c.last_name, c.username, s.first_name, s.last_name, s.phone_number, p.first_name, p.last_name, p.phone_number, t.first_name, t.last_name, t.phone_number)) LIKE :like)
         ORDER BY COALESCE(m.created_at, c.last_message_at, c.created_at) DESC NULLS LAST
         LIMIT 300`,
       { c: centerId, t: type === 'private' || type === 'group' ? type : '', s, like: `%${s}%` },
     );
     return rows.map((r) => {
       const group = r.chat_type !== 'private';
-      const linked = r.student_id ? 'student' : r.parent_id ? 'parent' : null;
+      const linked = r.student_id ? 'student' : r.teacher_id ? 'teacher' : r.parent_id ? 'parent' : null;
       return {
         chat_id: r.chat_id,
         type: group ? 'group' : 'private',
         title: group ? r.title || 'Guruh' : fullName(r.first_name, r.last_name) || (r.username ? `@${r.username}` : `Chat ${r.chat_id}`),
         username: r.username || null,
         linked,
-        person: linked === 'student' ? { id: Number(r.student_id), name: fullName(r.s_first, r.s_last), phone: r.s_phone, photo: r.s_photo || null } : linked === 'parent' ? { id: Number(r.parent_id), name: fullName(r.p_first, r.p_last), phone: r.p_phone, photo: null } : null,
+        person: linked === 'student' ? { id: Number(r.student_id), name: fullName(r.s_first, r.s_last), phone: r.s_phone, photo: r.s_photo || null } : linked === 'teacher' ? { id: Number(r.teacher_id), name: fullName(r.t_first, r.t_last), phone: r.t_phone, photo: null } : linked === 'parent' ? { id: Number(r.parent_id), name: fullName(r.p_first, r.p_last), phone: r.p_phone, photo: null } : null,
         group_kind: group ? (r.class_kind === 'class' ? 'class' : Number(r.family_kids) > 0 || r.class_kind === 'family' ? 'family' : 'pending') : null,
         class_group: r.class_group || null,
         unread: Number(r.unread) || 0,
@@ -276,6 +279,184 @@ export class TelegramAdminService extends SqlService {
     const r = await this.runtime.receiptPdf(paymentId);
     if (!r || r.center_id !== centerId) throw new NotFoundException('Toʻlov topilmadi');
     return r;
+  }
+
+  /** For the panel's notifier: unread count and messages that came in after `after` (cheap, polled). */
+  async unread(centerId: number, after?: string) {
+    const n = await this.one(`SELECT COALESCE(SUM(unread), 0) AS n FROM telegram_chats WHERE center_id = :c`, { c: centerId });
+    const last = await this.one(`SELECT COALESCE(MAX(id), 0) AS id FROM telegram_messages WHERE center_id = :c AND from_bot = false`, { c: centerId });
+    const since = Number(after) || 0;
+    const rows = since
+      ? await this.q(
+          `SELECT m.id, m.chat_id::text AS chat_id, m.text, m.message_type, m.created_at,
+                  COALESCE(NULLIF(TRIM(CONCAT_WS(' ', s.first_name, s.last_name)), ''), NULLIF(TRIM(CONCAT_WS(' ', t.first_name, t.last_name)), ''),
+                           NULLIF(TRIM(CONCAT_WS(' ', p.first_name, p.last_name)), ''), c.title, m.sender_name, 'Telegram') AS name,
+                  CASE WHEN c.student_id IS NOT NULL THEN 'student' WHEN c.teacher_id IS NOT NULL THEN 'teacher' WHEN c.parent_id IS NOT NULL THEN 'parent' ELSE NULL END AS kind
+             FROM telegram_messages m
+             LEFT JOIN LATERAL (SELECT * FROM telegram_chats x WHERE x.center_id = m.center_id AND x.chat_id = m.chat_id ORDER BY x.id LIMIT 1) c ON true
+             LEFT JOIN students s ON s.id = c.student_id LEFT JOIN teachers t ON t.id = c.teacher_id LEFT JOIN parents p ON p.id = c.parent_id
+            WHERE m.center_id = :c AND m.from_bot = false AND m.id > :after AND COALESCE(c.chat_type, 'private') = 'private'
+            ORDER BY m.id DESC LIMIT 5`,
+          { c: centerId, after: since },
+        )
+      : [];
+    return {
+      unread: Number(n?.n) || 0,
+      last_id: Number(last?.id) || 0,
+      fresh: rows.map((r) => ({ id: Number(r.id), chat_id: r.chat_id, name: r.name, kind: r.kind, text: r.message_type === 'text' ? r.text : r.text || r.message_type, at: r.created_at })),
+    };
+  }
+
+  /* ============================================================ broadcasts */
+
+  private readonly PRIVATE = `center_id = :c AND is_active = true AND COALESCE(chat_type, 'private') = 'private'`;
+
+  /** Who a broadcast can reach: counts per audience and per learning group. */
+  async audience(centerId: number) {
+    const n = await this.one(
+      `SELECT COUNT(DISTINCT chat_id) AS all_,
+              COUNT(DISTINCT chat_id) FILTER (WHERE student_id IS NOT NULL) AS students,
+              COUNT(DISTINCT chat_id) FILTER (WHERE parent_id IS NOT NULL) AS parents,
+              COUNT(DISTINCT chat_id) FILTER (WHERE teacher_id IS NOT NULL) AS teachers
+         FROM telegram_chats WHERE ${this.PRIVATE}`,
+      { c: centerId },
+    );
+    const groups = await this.q(
+      `SELECT g.id, g.name,
+              (SELECT COUNT(*) FROM group_students gs WHERE gs.group_id = g.id AND gs.left_date IS NULL) AS students,
+              (SELECT COUNT(DISTINCT tc.chat_id) FROM telegram_chats tc
+                 WHERE tc.center_id = :c AND tc.is_active = true AND COALESCE(tc.chat_type, 'private') = 'private'
+                   AND (tc.student_id IN (SELECT student_id FROM group_students WHERE group_id = g.id AND left_date IS NULL)
+                     OR tc.parent_id IN (SELECT ps.parent_id FROM parent_students ps JOIN group_students gs ON gs.student_id = ps.student_id
+                                          WHERE gs.group_id = g.id AND gs.left_date IS NULL))) AS reach
+         FROM groups g WHERE g.center_id = :c AND g.closed_at IS NULL ORDER BY g.name`,
+      { c: centerId },
+    );
+    return {
+      all: Number(n?.all_) || 0,
+      students: Number(n?.students) || 0,
+      parents: Number(n?.parents) || 0,
+      teachers: Number(n?.teachers) || 0,
+      groups: groups.map((g) => ({ id: Number(g.id), name: g.name, students: Number(g.students) || 0, reach: Number(g.reach) || 0 })),
+    };
+  }
+
+  /** The private chats an audience means, with the names for {ism} / {familiya}. */
+  private async recipients(centerId: number, b: any) {
+    const kind = String(b?.audience || '');
+    const sel = `SELECT DISTINCT ON (tc.chat_id) tc.chat_id::text AS chat_id,
+                   COALESCE(s.first_name, t.first_name, p.first_name, tc.first_name) AS first_name,
+                   COALESCE(s.last_name, t.last_name, p.last_name, tc.last_name) AS last_name
+                  FROM telegram_chats tc
+                  LEFT JOIN students s ON s.id = tc.student_id LEFT JOIN teachers t ON t.id = tc.teacher_id LEFT JOIN parents p ON p.id = tc.parent_id
+                 WHERE tc.center_id = :c AND tc.is_active = true AND COALESCE(tc.chat_type, 'private') = 'private'`;
+    if (kind === 'all') return this.q(`${sel} ORDER BY tc.chat_id`, { c: centerId });
+    if (kind === 'students') return this.q(`${sel} AND tc.student_id IS NOT NULL ORDER BY tc.chat_id`, { c: centerId });
+    if (kind === 'parents') return this.q(`${sel} AND tc.parent_id IS NOT NULL ORDER BY tc.chat_id`, { c: centerId });
+    if (kind === 'teachers') return this.q(`${sel} AND tc.teacher_id IS NOT NULL ORDER BY tc.chat_id`, { c: centerId });
+    if (kind === 'group') {
+      const g = await this.one(`SELECT id FROM groups WHERE id = :g AND center_id = :c`, { g: Number(b?.group_id) || 0, c: centerId });
+      if (!g) throw new BadRequestException('Guruhni tanlang');
+      const parents = b?.include_parents !== false;
+      return this.q(
+        `${sel} AND (tc.student_id IN (SELECT student_id FROM group_students WHERE group_id = :g AND left_date IS NULL)
+           ${parents ? `OR tc.parent_id IN (SELECT ps.parent_id FROM parent_students ps JOIN group_students gs ON gs.student_id = ps.student_id WHERE gs.group_id = :g AND gs.left_date IS NULL)` : ''})
+         ORDER BY tc.chat_id`,
+        { c: centerId, g: g.id },
+      );
+    }
+    if (kind === 'chats') {
+      const ids = (Array.isArray(b?.chat_ids) ? b.chat_ids : []).map(String).filter((x: string) => /^-?\d+$/.test(x)).slice(0, 2000);
+      if (!ids.length) throw new BadRequestException('Kamida bitta qabul qiluvchini tanlang');
+      return this.q(`${sel} AND tc.chat_id IN (:ids) ORDER BY tc.chat_id`, { c: centerId, ids });
+    }
+    throw new BadRequestException('Kimga yuborilishini tanlang');
+  }
+
+  /** Starts a broadcast in the background (Telegram allows ~30 messages a second); returns its id. */
+  async broadcast(centerId: number, b: any) {
+    const text = String(b?.text || '').trim();
+    if (!text) throw new BadRequestException('Xabar matnini yozing');
+    if (text.length > 3500) throw new BadRequestException('Xabar juda uzun (3500 belgigacha)');
+    const list = await this.recipients(centerId, b);
+    if (!list.length) throw new BadRequestException('Bu tanlovda botga ulangan hech kim yoʻq');
+    const center = await this.one(`SELECT name FROM education_centers WHERE id = :c`, { c: centerId });
+    const row = await this.one(
+      `INSERT INTO telegram_broadcasts (center_id, template_id, target_type, target_id, message_text, total_count, sent_count, failed_count, status, created_at)
+       VALUES (:c, :tpl, :t, :tid, :m, :n, 0, 0, 'sending', NOW()) RETURNING id`,
+      { c: centerId, tpl: Number(b?.template_id) || null, t: String(b.audience), tid: Number(b?.group_id) || null, m: text, n: list.length },
+    );
+    const id = Number(row.id);
+    void (async () => {
+      let sent = 0;
+      let failed = 0;
+      for (const r of list) {
+        const body = esc(text)
+          .replace(/\{ism\}/gi, esc(r.first_name || ''))
+          .replace(/\{familiya\}/gi, esc(r.last_name || ''))
+          .replace(/\{markaz\}/gi, esc(center?.name || ''));
+        (await this.bots.sendToChat(centerId, Number(r.chat_id), body, undefined, 'Xabarnoma')) ? sent++ : failed++;
+        if ((sent + failed) % 20 === 0) {
+          await this.exec(`UPDATE telegram_broadcasts SET sent_count = :s, failed_count = :f WHERE id = :id`, { s: sent, f: failed, id });
+        }
+        await new Promise((res) => setTimeout(res, 45));
+      }
+      await this.exec(
+        `UPDATE telegram_broadcasts SET sent_count = :s, failed_count = :f, status = :st, completed_at = NOW() WHERE id = :id`,
+        { s: sent, f: failed, st: sent ? 'completed' : 'failed', id },
+      );
+    })();
+    return { id, total: list.length };
+  }
+
+  async broadcasts(centerId: number) {
+    const rows = await this.q(
+      `SELECT b.id, b.target_type, b.target_id, b.message_text, b.total_count, b.sent_count, b.failed_count, b.status, b.created_at, b.completed_at, g.name AS group_name
+         FROM telegram_broadcasts b LEFT JOIN groups g ON g.id = b.target_id AND b.target_type = 'group'
+        WHERE b.center_id = :c ORDER BY b.id DESC LIMIT 50`,
+      { c: centerId },
+    );
+    return rows.map((r) => ({
+      id: Number(r.id),
+      audience: r.target_type,
+      group_name: r.group_name || null,
+      text: r.message_text,
+      total: Number(r.total_count) || 0,
+      sent: Number(r.sent_count) || 0,
+      failed: Number(r.failed_count) || 0,
+      status: r.status,
+      at: r.created_at,
+      done_at: r.completed_at,
+    }));
+  }
+
+  /* ------------------------------------------------------------- templates */
+
+  async templates(centerId: number) {
+    const rows = await this.q(`SELECT id, name, content, updated_at FROM telegram_templates WHERE center_id = :c ORDER BY updated_at DESC NULLS LAST, id DESC`, { c: centerId });
+    return rows.map((t) => ({ id: Number(t.id), name: t.name, content: t.content }));
+  }
+
+  async saveTemplate(centerId: number, id: number | null, b: any) {
+    const name = String(b?.name || '').trim().slice(0, 120);
+    const content = String(b?.content || '').trim().slice(0, 3500);
+    if (!name || !content) throw new BadRequestException('Shablon nomi va matnini yozing');
+    if (id) {
+      await this.ownTemplate(centerId, id);
+      await this.exec(`UPDATE telegram_templates SET name = :n, content = :t, updated_at = NOW(), "updatedAt" = NOW() WHERE id = :id`, { n: name, t: content, id });
+    } else {
+      await this.exec(
+        `INSERT INTO telegram_templates (center_id, name, content, created_at, updated_at, "createdAt", "updatedAt") VALUES (:c, :n, :t, NOW(), NOW(), NOW(), NOW())`,
+        { c: centerId, n: name, t: content },
+      );
+    }
+    return this.templates(centerId);
+  }
+
+  async deleteTemplate(centerId: number, id: number) {
+    await this.ownTemplate(centerId, id);
+    await this.exec(`DELETE FROM telegram_templates WHERE id = :id`, { id });
+    return this.templates(centerId);
   }
 
   async ownTemplate(centerId: number, id: number) {

@@ -74,6 +74,46 @@ export class TelegramBotController {
     res.end(f.data);
   }
 
+  @Get('me/unread')
+  unread(@Req() req: any, @Query('after') after?: string) {
+    return this.admin.unread(this.family.assertAdmin(req), after);
+  }
+
+  @Get('me/audience')
+  audience(@Req() req: any) {
+    return this.admin.audience(this.family.assertAdmin(req));
+  }
+
+  @Post('me/broadcasts')
+  broadcast(@Req() req: any, @Body() body: any) {
+    return this.admin.broadcast(this.family.assertAdmin(req), body);
+  }
+
+  @Get('me/broadcasts')
+  broadcasts(@Req() req: any) {
+    return this.admin.broadcasts(this.family.assertAdmin(req));
+  }
+
+  @Get('me/templates')
+  myTemplates(@Req() req: any) {
+    return this.admin.templates(this.family.assertAdmin(req));
+  }
+
+  @Post('me/templates')
+  addTemplate(@Req() req: any, @Body() body: any) {
+    return this.admin.saveTemplate(this.family.assertAdmin(req), null, body);
+  }
+
+  @Put('me/templates/:id')
+  editTemplate(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.admin.saveTemplate(this.family.assertAdmin(req), Number(id), body);
+  }
+
+  @Delete('me/templates/:id')
+  dropTemplate(@Req() req: any, @Param('id') id: string) {
+    return this.admin.deleteTemplate(this.family.assertAdmin(req), Number(id));
+  }
+
   @Get('me/classes')
   classes(@Req() req: any) {
     return this.admin.classes(this.family.assertAdmin(req));

@@ -128,9 +128,26 @@ async loginWithTelegram(centerId: number, initData: string, deviceInfo?: string,
   }
   if (!tgUser?.id) throw new UnauthorizedException('Telegram foydalanuvchisi topilmadi');
   const [chat]: any[] = await this.studentModel.sequelize!.query(
-    `SELECT student_id, parent_id FROM telegram_chats WHERE center_id = :c AND chat_id = :id AND (student_id IS NOT NULL OR parent_id IS NOT NULL) ORDER BY id LIMIT 1`,
+    `SELECT student_id, parent_id, teacher_id FROM telegram_chats WHERE center_id = :c AND chat_id = :id
+      AND (student_id IS NOT NULL OR parent_id IS NOT NULL OR teacher_id IS NOT NULL) ORDER BY id LIMIT 1`,
     { replacements: { c: centerId, id: tgUser.id }, type: 'SELECT' as any },
   );
+  if (chat?.teacher_id) {
+    // A teacher signed in to the bot: the same 7-day teacher token the teacher login gives.
+    const [t]: any[] = await this.studentModel.sequelize!.query(
+      `SELECT t.id, t.first_name, t.last_name, t.phone_number, t.gmail, t.photo, t.teacher_type, t.center_id, ec.name AS center_name, ec.logo AS center_logo
+         FROM teachers t LEFT JOIN education_centers ec ON ec.id = t.center_id WHERE t.id = :id AND t.center_id = :c`,
+      { replacements: { id: chat.teacher_id, c: centerId }, type: 'SELECT' as any },
+    );
+    if (!t) throw new UnauthorizedException('Ustoz topilmadi');
+    const access_token = require('jsonwebtoken').sign(
+      { sub: t.id, id: t.id, type: 'teacher', phone_number: t.phone_number },
+      require('../../config/secrets').jwtSecret(),
+      { expiresIn: '7d' },
+    );
+    const { center_name, center_logo, ...teacher } = t;
+    return { role: 'teacher', access_token, teacher: { ...teacher, center: { id: t.center_id, name: center_name, logo: center_logo } } } as any;
+  }
   if (chat?.parent_id) {
     // A parent signed in to the bot: the same 7-day parent token the parent login gives.
     const [p]: any[] = await this.studentModel.sequelize!.query(

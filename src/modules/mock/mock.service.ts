@@ -142,6 +142,9 @@ export class MockService extends SqlService implements OnModuleInit {
       `ALTER TABLE mock_bookings ADD COLUMN IF NOT EXISTS test_id INTEGER REFERENCES mock_tests(id)`,
       `CREATE INDEX IF NOT EXISTS mock_bookings_test ON mock_bookings (test_id)`,
       `ALTER TABLE mock_sessions ALTER COLUMN test_id DROP NOT NULL`,
+      // A candidate may end listening or reading early and move on (the next section then gets its full time).
+      `ALTER TABLE mock_bookings ADD COLUMN IF NOT EXISTS l_done_at TIMESTAMPTZ`,
+      `ALTER TABLE mock_bookings ADD COLUMN IF NOT EXISTS r_done_at TIMESTAMPTZ`,
     ];
     for (const s of sql) await this.exec(s);
   }

@@ -3,7 +3,7 @@ import { InjectConnection } from '@nestjs/sequelize';
 import { createHash, randomBytes } from 'crypto';
 import { Sequelize } from 'sequelize';
 import { SqlService } from '../../common/sql-service';
-import { GRACE_SEC, MockService, phoneKey } from './mock.service';
+import { GRACE_SEC, MockService, phoneKey, Timeline } from './mock.service';
 
 const sha = (t: string) => createHash('sha256').update(t).digest('hex');
 const KEY = /^[LR]([1-9]|[1-3]\d|40)$/;
@@ -88,10 +88,72 @@ export class KioskService extends SqlService {
     return b;
   }
 
+  /**
+   * This candidate's own clock. Everyone starts together; a candidate who ends listening or reading
+   * early starts the next section at once with its full length, and submitting ends the test. Every
+   * moment is at most the room's, so the session still ends on time for everyone.
+   */
+  private personal(b: any): Timeline | null {
+    const tl = this.mock.timeline(b);
+    if (!tl) return null;
+    const at = (v: any) => (v ? new Date(v).getTime() : Infinity);
+    const lEnd = Math.max(tl.start, Math.min(tl.lEnd, at(b.l_done_at)));
+    const rEnd = Math.max(lEnd, Math.min(lEnd + Number(b.r_sec) * 1000, at(b.r_done_at)));
+    const wEnd = Math.max(rEnd, Math.min(rEnd + Number(b.w_sec) * 1000, at(b.submitted_at)));
+    return { start: tl.start, lEnd, rEnd, wEnd };
+  }
+
+  /**
+   * Ends the section the candidate is in now and opens the next one. `section` must be the one the
+   * server sees as open, so a double click or a late request can never skip a whole section.
+   */
+  async next(token: string, body: any) {
+    await this.saveFirst(token, body);
+    const b = await this.byToken(token);
+    const tl = this.personal(b);
+    if (!b.admitted_at || !tl) throw new BadRequestException('Imtihon hali boshlanmadi');
+    const now = Date.now();
+    const cur = this.mock.sectionAt(tl, now);
+    if (b.submitted_at || cur === 'finished') return { ok: true, finished: true, server_now: now, timeline: tl };
+    const want = String(body?.section || '');
+    if (cur === 'countdown') throw new BadRequestException('Imtihon hali boshlanmadi');
+    if (want && want !== cur) return { ok: true, finished: false, server_now: now, section: cur, timeline: tl };
+    if (cur === 'writing') return this.submit(token);
+    const col = cur === 'listening' ? 'l_done_at' : 'r_done_at';
+    await this.exec(`UPDATE mock_bookings SET ${col} = COALESCE(${col}, NOW()), saved_at = NOW() WHERE id = :id`, { id: b.id });
+    const fresh = this.personal(await this.byToken(token))!;
+    return { ok: true, finished: false, server_now: Date.now(), section: this.mock.sectionAt(fresh, Date.now()), timeline: fresh };
+  }
+
+  /** The last answers typed before the button go in with it, so nothing is lost between autosaves. */
+  private async saveFirst(token: string, body: any) {
+    if (body && (body.answers || body.writing || body.events)) await this.save(token, body);
+  }
+
+  /** Hands the whole test in now: whatever is answered so far is marked; the rest stays empty. */
+  async submit(token: string, body?: any) {
+    await this.saveFirst(token, body);
+    const b = await this.byToken(token);
+    const tl = this.personal(b);
+    if (!b.admitted_at || !tl) throw new BadRequestException('Imtihon hali boshlanmadi');
+    if (Date.now() < tl.start) throw new BadRequestException('Imtihon hali boshlanmadi');
+    if (!b.submitted_at) {
+      const testId = b.test_id ? Number(b.test_id) : await this.mock.drawTest(Number(b.id));
+      const { raw } = this.mock.mark(await this.mock.loadTest(testId), b.answers || {});
+      await this.exec(
+        `UPDATE mock_bookings SET l_done_at = COALESCE(l_done_at, NOW()), r_done_at = COALESCE(r_done_at, NOW()),
+           submitted_at = COALESCE(submitted_at, NOW()), listening_raw = :l, reading_raw = :r, saved_at = NOW() WHERE id = :id`,
+        { id: b.id, l: raw.listening, r: raw.reading },
+      );
+    }
+    const fresh = this.personal(await this.byToken(token));
+    return { ok: true, finished: true, server_now: Date.now(), timeline: fresh };
+  }
+
   async state(token: string) {
     const b = await this.byToken(token);
     const now = Date.now();
-    const tl = this.mock.timeline(b);
+    const tl = this.personal(b);
     const name = b.student_id ? `${b.first_name || ''} ${b.last_name || ''}`.trim() : b.guest_name;
     let stage: 'waiting' | 'ready' | 'exam' | 'finished' = 'waiting';
     if (b.submitted_at || (tl && now >= tl.wEnd)) stage = 'finished';
@@ -113,7 +175,7 @@ export class KioskService extends SqlService {
   /** The question paper, saved answers and the clock; only once the exam is about to start. */
   async paper(token: string) {
     const b = await this.byToken(token);
-    const tl = this.mock.timeline(b);
+    const tl = this.personal(b);
     if (!b.admitted_at || !tl) throw new BadRequestException('Imtihon hali boshlanmadi');
     if (tl.start - Date.now() > 90_000) throw new BadRequestException('Imtihon hali boshlanmadi');
     if (b.submitted_at || Date.now() >= tl.wEnd) throw new BadRequestException('Imtihon tugagan');
@@ -135,7 +197,7 @@ export class KioskService extends SqlService {
    */
   async save(token: string, body: any) {
     const b = await this.byToken(token);
-    const tl = this.mock.timeline(b);
+    const tl = this.personal(b);
     if (!b.admitted_at || !tl) throw new BadRequestException('Imtihon hali boshlanmadi');
     const now = Date.now();
     const g = GRACE_SEC * 1000;

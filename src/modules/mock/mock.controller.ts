@@ -265,6 +265,16 @@ export class MockController {
     return this.kiosk.paper(String(token || ''));
   }
   @Public()
+  @Post('kiosk/next')
+  kioskNext(@Headers('x-kiosk-token') token: string, @Body() b: any) {
+    return this.kiosk.next(String(token || ''), b);
+  }
+  @Public()
+  @Post('kiosk/submit')
+  kioskSubmit(@Headers('x-kiosk-token') token: string, @Body() b: any) {
+    return this.kiosk.submit(String(token || ''), b);
+  }
+  @Public()
   @Put('kiosk/answers')
   kioskSave(@Headers('x-kiosk-token') token: string, @Body() b: any) {
     return this.kiosk.save(String(token || ''), b);

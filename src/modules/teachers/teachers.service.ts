@@ -15,6 +15,7 @@ import { StudentModel } from '../students/model/student.entity';
 import { PaymentModel, PaymentStatus } from '../payments/entities/payment.entity';
 import { Sequelize } from 'sequelize';
 import { CreateTeacherDto, UpdateTeacherDto, UpdateTeacherPasswordDto } from './dto';
+import { ownPrice } from '../../common/price';
 
 @Injectable()
 export class TeacherService {
@@ -253,7 +254,7 @@ export class TeacherService {
       const key = `${student.id}-${group.id}`;
       if (result.has(key)) continue;
 
-      const monthlyPrice = Number(group.monthly_price) || 0;
+      const monthlyPrice = ownPrice(Number(group.monthly_price) || 0, relJson);
       const totalLessons = totalLessonsMap.get(Number(group.id)) || 0;
 
       // O'tgan oylarda dars o'tkazilmagan guruh o'quvchilari hisobotga kirmaydi

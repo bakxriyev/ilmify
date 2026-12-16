@@ -21,6 +21,7 @@ import { TelegramChatModel } from '../telegram-bot/entities/telegram-chat.entity
 import { EducationCenterModel } from '../education-centers/entities/education-center.entity';
 import axios from 'axios';
 import { dayRange, localDateStr } from '../../common/time';
+import { ownPrice } from '../../common/price';
 
 const monthNames = ['Yanvar', 'Fevral', 'Mart', 'Aprel', 'May', 'Iyun', 'Iyul', 'Avgust', 'Sentabr', 'Oktabr', 'Noyabr', 'Dekabr'];
 
@@ -381,7 +382,8 @@ export class PaymentService {
       ) : null;
 
       const relation = relations.find(r => Number(r.student_id) === entry.student.id && Number(r.group_id) === groupId);
-      const effectivePrice = priceFor(monthlyPrice, groupId, relation);
+      const studentPrice = ownPrice(monthlyPrice, relation);
+      const effectivePrice = priceFor(studentPrice, groupId, relation);
 
       let status = PaymentStatus.UNPAID;
       if (totalPaidAmount >= effectivePrice && effectivePrice > 0) {
@@ -410,7 +412,7 @@ export class PaymentService {
         status,
         month,
         year,
-        monthly_price: monthlyPrice,
+        monthly_price: studentPrice,
         effective_price: effectivePrice,
         paid_amount: totalPaidAmount,
         debt,
@@ -501,7 +503,7 @@ export class PaymentService {
       return [];
     }
 
-    const monthlyPrice = Number(group.monthly_price) || 0;
+    const groupMonthlyPrice = Number(group.monthly_price) || 0;
     const groupClosedAt = group?.closed_at;
 
     // Agar guruh yopilgan bo'lsa va target oy yopilgan oydan keyin bo'lsa, bo'sh qaytaramiz
@@ -613,7 +615,13 @@ export class PaymentService {
       }
     }
 
+    // Each student's own price, when one is set for this group.
+    const customPrices = new Map<number, any>();
+    for (const gs of groupStudents as any[]) {
+      if (gs.custom_price !== null && gs.custom_price !== undefined) customPrices.set(Number(gs.student_id), gs.custom_price);
+    }
     const result = reportStudents.map((s) => {
+      const monthlyPrice = ownPrice(groupMonthlyPrice, { custom_price: customPrices.get(Number(s.id)) });
       const rowJoinDate = joinDateMap.get(Number(s.id));
       const rowLeftDate = leftDateMap.get(Number(s.id));
       const studentPayments = payments.filter(p => Number(p.student_id) === Number(s.id));
@@ -1005,14 +1013,15 @@ export class PaymentService {
       const monthlyPrice = Number(group.monthly_price);
       const relations = await this.groupStudentModel.findAll({
         where: { group_id: group.id, left_date: null },
-        attributes: ['student_id', 'joined_date'],
+        attributes: ['student_id', 'joined_date', 'custom_price'],
       });
 
       for (const rel of relations) {
         const key = `${rel.student_id}-${group.id}`;
         if (existingSet.has(key)) continue;
 
-        let amount = monthlyPrice;
+        const relPrice = ownPrice(monthlyPrice, rel);
+        let amount = relPrice;
         if (totalLessonsInMonth > 0 && rel.joined_date) {
           const joinDate = new Date(rel.joined_date);
           if (Date.UTC(joinDate.getFullYear(), joinDate.getMonth(), joinDate.getDate()) > Date.UTC(year, month - 1, 1)) {
@@ -1020,7 +1029,7 @@ export class PaymentService {
               where: { group_id: group.id, day_type: { [Op.ne]: 'holiday' }, date: { [Op.gte]: joinDate, [Op.lt]: monthEnd } },
             });
             if (remainingLessons > 0) {
-              amount = Math.round((monthlyPrice / totalLessonsInMonth) * remainingLessons);
+              amount = Math.round((relPrice / totalLessonsInMonth) * remainingLessons);
             } else {
               amount = 0;
             }
@@ -1223,7 +1232,7 @@ export class PaymentService {
       const group = (groupStudent as any).group;
       if (!group) continue;
 
-      const monthlyPrice = Number(group.monthly_price) || 0;
+      const monthlyPrice = ownPrice(Number(group.monthly_price) || 0, groupStudent as any);
       const joinedDate = new Date(groupStudent.joined_date);
       const leftDate = groupStudent.left_date ? new Date(groupStudent.left_date) : null;
       const groupId = Number(group.id);
@@ -1454,7 +1463,10 @@ export class PaymentService {
       // Prepayment: the coming months of the student's (first) active group.
       const g = info.student_groups[0];
       const group = g ? await this.groupModel.findByPk(g.id, { transaction }) : null;
-      const price = Number(group?.monthly_price) || 0;
+      const rel = group
+        ? await this.groupStudentModel.findOne({ where: { group_id: group.id, student_id: o.studentId, left_date: null }, attributes: ['custom_price'], transaction })
+        : null;
+      const price = ownPrice(Number(group?.monthly_price) || 0, rel as any);
       if (group && price > 0) {
         const now = new Date();
         let month = now.getMonth() + 1;

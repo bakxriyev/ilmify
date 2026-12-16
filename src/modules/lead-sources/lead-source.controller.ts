@@ -1,5 +1,6 @@
 import { Controller, Get, Post, Body, Patch, Param, Delete, Req, NotFoundException } from '@nestjs/common';
 import { ApiTags, ApiOperation } from '@nestjs/swagger';
+import { Public } from '../../common/public.decorator';
 import { LeadSourceService } from './lead-source.service';
 import { CreateLeadSourceDto, UpdateLeadSourceDto } from './dto/lead-source.dto';
 
@@ -20,6 +21,7 @@ export class LeadSourceController {
     return this.service.findAll(req?.center_id);
   }
 
+  @Public()
   @Get('by-code/:code')
   @ApiOperation({ summary: 'Code orqali manba topish (public, auth kerak emas)' })
   async findByCode(@Param('code') code: string) {

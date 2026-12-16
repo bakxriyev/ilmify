@@ -6,6 +6,11 @@ import { diskStorage } from 'multer';
 import { extname } from 'path';
 import { ApiConsumes, ApiBody, ApiTags, ApiOperation } from '@nestjs/swagger';
 
+/** Images and videos, including iPhone HEIC/MOV; a phone sending a generic type is judged by extension. */
+const mediaOk = (file: { mimetype?: string; originalname?: string }) =>
+  /^(image\/(jpe?g|png|webp|gif|heic|heif)|video\/(mp4|quicktime|webm|ogg|x-msvideo|3gpp|x-m4v))$/.test(file.mimetype) ||
+  (/^(application\/octet-stream|)$/.test(file.mimetype || '') && /\.(jpe?g|png|webp|gif|heic|heif|mp4|mov|webm|m4v|3gp)$/i.test(file.originalname || ''));
+
 const upload = FileInterceptor('file', {
   storage: diskStorage({
     destination: './uploads/stories',
@@ -15,7 +20,7 @@ const upload = FileInterceptor('file', {
     },
   }),
   fileFilter: (req, file, cb) => {
-    if (!/^(image\/(jpe?g|png|webp|gif)|video\/(mp4|quicktime|webm|ogg|x-msvideo))$/.test(file.mimetype)) {
+    if (!mediaOk(file)) {
       cb(new BadRequestException('Faqat rasm yoki video fayl qabul qilinadi!'), false);
     } else cb(null, true);
   },

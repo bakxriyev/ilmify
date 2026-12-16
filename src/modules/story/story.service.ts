@@ -6,7 +6,7 @@ import { StoryViewModel } from './entities/story-view.entity';
 import { CreateStoryDto } from './dto/create-story.dto';
 
 export type Viewer = { kind: string; id: number };
-const mediaType = (name?: string | null) => (name && /\.(mp4|mov|avi|webm|ogg)$/i.test(name) ? 'video' : 'image');
+const mediaType = (name?: string | null) => (name && /\.(mp4|mov|avi|webm|ogg|m4v|3gp)$/i.test(name) ? 'video' : 'image');
 
 /**
  * A center's stories: a photo or video with a caption, posted by the center's admin.

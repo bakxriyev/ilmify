@@ -28,6 +28,10 @@ export class GroupStudentModel extends Model {
   @Column({ type: DataType.BOOLEAN, defaultValue: false })
   is_trial: boolean;
 
+  /** This student's own monthly price in this group; NULL = the group's price. */
+  @Column({ type: DataType.DECIMAL(12, 2), allowNull: true })
+  custom_price: number | null;
+
   @BelongsTo(() => GroupModel, { as: 'group', onDelete: 'CASCADE' })
   group: GroupModel;
 

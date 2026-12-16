@@ -247,8 +247,11 @@ const ADMIN_AREAS = [
   'center-applications', 'printer', 'printer-agent', 'receipt', 'auto-notification', 'telegram-bot',
   'telegram-settings', 'telegram', 'ai', 'tariffs', 'academy-settings', 'branches',
 ];
-/** Records a teacher may read but not create, change or delete. */
-const TEACHER_READ_ONLY = ['students', 'groups', 'group-students', 'rooms', 'parents', 'education-centers', 'payments', 'levels'];
+/** The only areas where teachers may write: attendance, their own check-in, teaching (homework,
+ *  units, coins, mock scoring), chat and notifications. */
+const TEACHER_WRITABLE = [
+  'attendances', 'teacher-attendance', 'chat', 'notifications', 'homework', 'lms', 'coins', 'mock', 'api/user-devices',
+];
 /** The only areas where parents and students may write. */
 const LEARNER_WRITABLE = [
   'chat', 'notifications', 'student-answers', 'exercise-results', 'unit-results', 'vocab-answers', 'vocab-result',
@@ -288,8 +291,15 @@ function enforceRole(p: Principal, req: any) {
   }
 
   if (p.kind === 'teacher') {
-    if (write && TEACHER_READ_ONLY.includes(a) && path !== '/payments/absence-notification') deny();
-    if (write && a === 'teachers' && !new RegExp(`^/teachers/${p.userId}(/|$)`).test(path)) deny();
+    // Teachers look and take attendance. They write only where teaching happens; never to
+    // students, groups, parents, payments or anything else the administration owns.
+    if (!write) return;
+    if (a === 'teachers') {
+      if (!new RegExp(`^/teachers/${p.userId}(/|$)`).test(path)) deny();
+      return;
+    }
+    if (path === '/payments/absence-notification') return;
+    if (!TEACHER_WRITABLE.includes(a)) deny();
     return;
   }
 

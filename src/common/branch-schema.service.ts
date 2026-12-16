@@ -108,6 +108,9 @@ CREATE TRIGGER groups_moved_branch AFTER UPDATE OF branch_id ON groups
   FOR EACH ROW EXECUTE FUNCTION ilmify_group_moved();
 
 ALTER TABLE admin ADD COLUMN IF NOT EXISTS branch_id BIGINT REFERENCES center_branches(id) ON DELETE SET NULL;
+
+-- A student's own monthly price in a group (discounts, special deals). NULL = the group's price.
+ALTER TABLE group_students ADD COLUMN IF NOT EXISTS custom_price NUMERIC(12,2);
 `;
 
 export function fullBranchSql() {

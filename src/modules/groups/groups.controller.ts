@@ -251,6 +251,16 @@ async create(@Body() createGroupDto: CreateGroupDto, @Req() req?: any) {
     };
   }
 
+@Patch(':id/students/:studentId/price')
+  @ApiOperation({ summary: 'Oʻquvchining shu guruhdagi individual oylik narxi (null = guruh narxi)' })
+  setStudentPrice(
+    @Param('id', ParseIntPipe) groupId: number,
+    @Param('studentId', ParseIntPipe) studentId: number,
+    @Body('custom_price') customPrice: number | string | null,
+  ) {
+    return this.groupService.setStudentPrice(groupId, studentId, customPrice);
+  }
+
 @Post(':id/students/:studentId')
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({

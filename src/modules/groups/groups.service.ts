@@ -356,6 +356,21 @@ async create(createGroupDto: CreateGroupDto, center_id?: number): Promise<GroupM
     return this.findOne(id);
   }
 
+  /** A student's own monthly price in this group; null/empty goes back to the group's price. */
+  async setStudentPrice(groupId: number, studentId: number, raw: number | string | null) {
+    const group = await this.groupModel.findByPk(groupId);
+    if (!group) throw new NotFoundException('Guruh topilmadi');
+    const rel = await this.groupStudentModel.findOne({ where: { group_id: groupId, student_id: studentId, left_date: null } });
+    if (!rel) throw new NotFoundException('Oʻquvchi bu guruhda emas');
+    let price: number | null = null;
+    if (raw !== null && raw !== undefined && String(raw).trim() !== '') {
+      price = Math.round(Number(String(raw).replace(/\s/g, '')));
+      if (!Number.isFinite(price) || price < 0 || price > 100_000_000) throw new BadRequestException('Narx notoʻgʻri');
+    }
+    await rel.update({ custom_price: price } as any);
+    return { group_id: groupId, student_id: studentId, custom_price: price, group_price: Number(group.monthly_price) || 0 };
+  }
+
   async remove(groupId: number): Promise<void> {
     const group = await this.groupModel.findByPk(groupId);
     if (!group) throw new NotFoundException('Group not found');

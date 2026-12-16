@@ -317,7 +317,8 @@ export class CoinsService extends SqlService implements OnModuleInit {
     const { studentId } = await this.resolveStudent(req, body?.student_id);
     const amount = Number(body?.amount);
     if (!Number.isInteger(amount) || amount === 0 || Math.abs(amount) > 1000) throw new BadRequestException('Coin miqdori -1000 dan 1000 gacha bo‘lishi kerak');
-    const reason = text(body?.reason, 160) || (amount > 0 ? 'Ustoz tomonidan' : 'Ustoz tomonidan olib qo‘yildi');
+    const by = this.isAdmin(req) ? 'Administrator' : 'Ustoz';
+    const reason = text(body?.reason, 160) || (amount > 0 ? `${by} tomonidan` : `${by} tomonidan olib qo‘yildi`);
     if (amount < 0 && (await this.balance(studentId)) + amount < 0) throw new BadRequestException('O‘quvchida bunchalik coin yo‘q');
     const { kind, id } = this.who(req);
     await this.award({ centerId: c, studentId, delta: amount, reason, refType: 'grant', refId: `${kind}:${id}:${Date.now()}` });

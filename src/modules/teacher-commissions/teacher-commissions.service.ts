@@ -104,12 +104,12 @@ export class TeacherCommissionsService {
   async calculateSalaries(month: number, year: number, center_id?: number) {
     const centerFilter = center_id ? { center_id } : {};
 
-    // All PAID payments FOR this month/year
+    // Money actually received FOR this month/year (full and partial payments)
     const paymentsThisMonth = await this.paymentModel.findAll({
       where: {
         month,
         year,
-        status: PaymentStatus.PAID,
+        status: { [Op.in]: [PaymentStatus.PAID, PaymentStatus.PARTIAL] },
         cancelled_at: null,
         ...centerFilter,
       },
@@ -130,6 +130,29 @@ export class TeacherCommissionsService {
     for (const c of commissions) {
       commissionMap.set(Number(c.teacher_id), Number(c.percentage));
     }
+
+    // Salary follows attendance: a student's money counts in proportion to the lessons they came to.
+    // lessons held in the month per group, and present marks per (group, student).
+    const monthStart = new Date(Date.UTC(year, month - 1, 1));
+    const nextMonth = new Date(Date.UTC(year, month, 1));
+    const lessonRows: any[] = await this.paymentModel.sequelize!.query(
+      `SELECT group_id, COUNT(*)::int AS n FROM group_lessons
+        WHERE date >= :a AND date < :b AND COALESCE(day_type, 'lesson') <> 'holiday' GROUP BY group_id`,
+      { replacements: { a: monthStart, b: nextMonth }, type: 'SELECT' as any },
+    );
+    const lessonsInMonth = new Map<number, number>(lessonRows.map((r) => [Number(r.group_id), Number(r.n)]));
+    const presentRows: any[] = await this.paymentModel.sequelize!.query(
+      `SELECT a.group_id, a.student_id, COUNT(*) FILTER (WHERE a.is_present)::int AS present
+         FROM attendances a JOIN group_lessons l ON l.id = a.lesson_id
+        WHERE l.date >= :a AND l.date < :b GROUP BY a.group_id, a.student_id`,
+      { replacements: { a: monthStart, b: nextMonth }, type: 'SELECT' as any },
+    );
+    const presentMap = new Map<string, number>(presentRows.map((r) => [`${Number(r.student_id)}-${Number(r.group_id)}`, Number(r.present)]));
+    const attendRatio = (studentId: number, groupId: number) => {
+      const total = lessonsInMonth.get(groupId) || 0;
+      if (!total) return 0;
+      return Math.min(1, (presentMap.get(`${studentId}-${groupId}`) || 0) / total);
+    };
 
     const allTeachers = await this.teacherModel.findAll({
       where: centerFilter,
@@ -227,9 +250,15 @@ export class TeacherCommissionsService {
         const defaultWeight = teacher.teacher_type === 'MAIN_TEACHER' ? 1 : 0.5;
         const effectiveWeight = weight || defaultWeight;
 
+        // Each payment counts by the share of the month's lessons this student attended.
         let groupTotal = 0;
+        let groupPaid = 0;
+        const paidByStudent = new Map<number, number>();
         for (const payment of groupPayments) {
-          groupTotal += Number(payment.amount) * effectiveWeight;
+          const sid = Number(payment.student_id);
+          paidByStudent.set(sid, (paidByStudent.get(sid) || 0) + Number(payment.amount));
+          groupPaid += Number(payment.amount);
+          groupTotal += Number(payment.amount) * effectiveWeight * attendRatio(sid, gid);
         }
 
         let paidCount = 0;
@@ -239,12 +268,19 @@ export class TeacherCommissionsService {
           const key = `${Number(s.id)}-${gid}`;
           const paid = paidKeySet.has(key);
           if (paid) paidCount++; else unpaidCount++;
+          const paidAmount = paidByStudent.get(Number(s.id)) || 0;
+          const ratio = attendRatio(Number(s.id), gid);
           studentDetails.push({
             id: s.id,
             first_name: s.first_name,
             last_name: s.last_name,
             phone_number: s.phone_number,
             paid,
+            paid_amount: Math.round(paidAmount),
+            attended: presentMap.get(`${Number(s.id)}-${gid}`) || 0,
+            lessons: lessonsInMonth.get(gid) || 0,
+            counted: Math.round(paidAmount * effectiveWeight * ratio),
+            share: Math.round(paidAmount * effectiveWeight * ratio * (pct / 100)),
           });
         }
 
@@ -255,6 +291,8 @@ export class TeacherCommissionsService {
           group_name: g?.name || `Group #${gid}`,
           monthly_price: Math.round(g?.monthly_price || 0),
           total: Math.round(groupTotal),
+          paid_total: Math.round(groupPaid),
+          lessons: lessonsInMonth.get(gid) || 0,
           expected: Math.round(expected),
           total_students: students.length,
           paid_students: paidCount,

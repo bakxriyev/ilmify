@@ -10,11 +10,14 @@ import { timingSafeEqual } from 'crypto';
 import { ALLOW_SERVICE_KEY, IS_PUBLIC_KEY, SUPER_ADMIN_ONLY_KEY } from '../common/public.decorator';
 import { TenantContext } from '../common/tenant-context';
 import { jwtSecret, serviceApiKey } from '../config/secrets';
+import { centerBranchIds } from '../common/branch-cache';
 
 interface Principal {
   kind: 'super_admin' | 'admin' | 'teacher' | 'parent' | 'student';
   userId: number;
   centerId?: number;
+  /** Admin accounts only: the one branch this account works in (none = all branches). */
+  branchId?: number;
 }
 
 /** References in params / query / body that must belong to the caller's center. */
@@ -98,6 +101,7 @@ export class GlobalAuthGuard implements CanActivate {
       req.user = { ...payload, id: payload.id ?? p.userId, sub: payload.sub ?? p.userId, principal: p.kind, center_id: centerId };
       this.bind(req, store, { principal: p.kind, userId: p.userId, centerId });
       if (!isPublic) enforceRole(p, req);
+      if (centerId && (p.kind === 'admin' || p.kind === 'super_admin')) await this.bindBranch(req, store, p, centerId);
     }
 
     // 4. Anything the request points at must live in the same center.
@@ -113,6 +117,35 @@ export class GlobalAuthGuard implements CanActivate {
       await this.checkReferences(req, centerId);
     }
     return true;
+  }
+
+  /**
+   * Branch (filial) for admin-panel requests. An account tied to a branch always works in it;
+   * otherwise the panel names one in `x-branch-id`, or none for the whole center ("Barchasi").
+   * A `branch_id` in a form must be a branch of this center (and the admin's own, if tied).
+   */
+  private async bindBranch(req: any, store: TenantContext, p: Principal, centerId: number) {
+    const ids = await centerBranchIds(this.sequelize, centerId);
+    if (p.branchId && ids.has(p.branchId)) {
+      store.branchId = p.branchId;
+      store.branchLocked = true;
+    } else {
+      const h = toId(req.headers['x-branch-id']);
+      if (h) {
+        if (!ids.has(h)) throw new ForbiddenException('FILIAL_TOPILMADI');
+        store.branchId = h;
+      }
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD' && req.body && typeof req.body === 'object') {
+      const wb = toId((req.body as any).branch_id);
+      if (wb) {
+        if (!ids.has(wb)) throw new ForbiddenException('Filial topilmadi');
+        if (store.branchLocked && wb !== store.branchId) throw new ForbiddenException('Faqat oʻz filialingizda ishlay olasiz');
+        store.writeBranchId = wb;
+      }
+    }
+    req.branch_id = store.branchId;
+    req.branch_locked = !!store.branchLocked;
   }
 
   private bind(req: any, store: TenantContext, ctx: TenantContext) {
@@ -131,7 +164,7 @@ export class GlobalAuthGuard implements CanActivate {
     if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
 
     const table = { admin: 'admin', teacher: 'teachers', parent: 'parents', student: 'students' }[kind as 'admin'];
-    const cols = kind === 'admin' ? 'id, center_id, role' : 'id, center_id';
+    const cols = kind === 'admin' ? 'id, center_id, role, branch_id' : 'id, center_id';
     const rows: any[] = await this.sequelize.query(`SELECT ${cols} FROM "${table}" WHERE id = :id LIMIT 1`, {
       replacements: { id }, type: 'SELECT' as any,
     });
@@ -143,6 +176,7 @@ export class GlobalAuthGuard implements CanActivate {
         kind: role === 'super_admin' ? 'super_admin' : (kind as Principal['kind']),
         userId: id,
         centerId: row.center_id ? Number(row.center_id) : undefined,
+        branchId: kind === 'admin' && row.branch_id ? Number(row.branch_id) : undefined,
       };
     }
     this.cache.set(key, { at: Date.now(), value });
@@ -211,7 +245,7 @@ export class GlobalAuthGuard implements CanActivate {
 const ADMIN_AREAS = [
   'admin', 'sms', 'leads', 'lead-sources', 'courses', 'expenses', 'reports', 'dashboard', 'audit',
   'center-applications', 'printer', 'printer-agent', 'receipt', 'auto-notification', 'telegram-bot',
-  'telegram-settings', 'telegram', 'ai', 'tariffs', 'academy-settings',
+  'telegram-settings', 'telegram', 'ai', 'tariffs', 'academy-settings', 'branches',
 ];
 /** Records a teacher may read but not create, change or delete. */
 const TEACHER_READ_ONLY = ['students', 'groups', 'group-students', 'rooms', 'parents', 'education-centers', 'payments', 'levels'];

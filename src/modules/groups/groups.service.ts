@@ -340,7 +340,19 @@ async create(createGroupDto: CreateGroupDto, center_id?: number): Promise<GroupM
       }
     }
 
+    // Moving a group to another branch: its current students follow unless told otherwise.
+    const prevBranch = Number((group as any).branch_id) || null;
+    const moveStudents = (updateGroupDto as any).move_students !== false;
+    delete (updateGroupDto as any).move_students;
     await group.update(updateGroupDto);
+    const nextBranch = Number((group as any).branch_id) || null;
+    if (moveStudents && nextBranch && nextBranch !== prevBranch) {
+      await this.sequelize.query(
+        `UPDATE students SET branch_id = :b
+          WHERE center_id = :c AND id IN (SELECT student_id FROM group_students WHERE group_id = :g AND left_date IS NULL)`,
+        { replacements: { b: nextBranch, c: (group as any).center_id, g: id } },
+      );
+    }
     return this.findOne(id);
   }
 

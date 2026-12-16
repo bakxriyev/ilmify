@@ -15,3 +15,6 @@ EOF
 # local secret backups
 .env.backup*
 .env
+
+# demo seed logins (passwords of demo accounts)
+scripts/demo/*-logins.csv

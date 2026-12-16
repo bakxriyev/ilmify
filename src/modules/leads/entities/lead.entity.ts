@@ -21,6 +21,10 @@ export class LeadModel extends Model {
   @Column({ type: DataType.BIGINT, allowNull: false })
   center_id: number;
 
+  /** Branch (filial). Filled by the database when left empty; see BranchSchemaService. */
+  @Column({ type: DataType.BIGINT, allowNull: true })
+  branch_id: number;
+
   @Column({ type: DataType.STRING, allowNull: false })
   first_name: string;
 

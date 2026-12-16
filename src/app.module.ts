@@ -111,6 +111,7 @@ import { TeacherCommissionModel } from './modules/teacher-commissions/entities/t
 import { TeacherCommissionsModule } from './modules/teacher-commissions/teacher-commissions.module';
 import { OnlinePaymentsModule } from './modules/online-payments/online-payments.module';
 import { SecurityModule } from './common/security.module';
+import { BranchesModule } from './modules/branches/branches.module';
 
 import { FeaturesModule } from './modules/features/features.module';
 import { CoinLedgerModule } from './modules/coins/coins.module';
@@ -133,6 +134,7 @@ function runsCronJobs(): boolean {
   imports: [
     ScheduleModule.forRoot({ cronJobs: runsCronJobs() }),
     SecurityModule,
+    BranchesModule,
     ConfigModule.forRoot({
       isGlobal: true,
       load: [appConfig, databaseConfig],

@@ -13,6 +13,15 @@ export interface TenantContext {
   userId?: number;
   /** Set while code deliberately needs to look across centers (login, cron, migrations). */
   bypass?: boolean;
+  /**
+   * Branch (filial) the admin is looking at. Undefined = the whole center ("Barchasi").
+   * Only staff requests from the admin panel carry one; teachers, parents and students never do.
+   */
+  branchId?: number;
+  /** True when the account itself is tied to this branch and may not look at others. */
+  branchLocked?: boolean;
+  /** Branch named in the request body (forms), already checked against the center. */
+  writeBranchId?: number;
 }
 
 export const tenantStorage = new AsyncLocalStorage<TenantContext>();
@@ -26,6 +35,13 @@ export function scopedCenterId(): number | undefined {
   const ctx = tenantStorage.getStore();
   if (!ctx || ctx.bypass) return undefined;
   return ctx.centerId;
+}
+
+/** The branch every query on a branch table is pinned to right now, or undefined (whole center). */
+export function scopedBranchId(): number | undefined {
+  const ctx = tenantStorage.getStore();
+  if (!ctx || ctx.bypass || !ctx.centerId) return undefined;
+  return ctx.branchId;
 }
 
 /** Run `fn` without automatic center scoping (use sparingly, never with user input). */

@@ -33,24 +33,33 @@ export class KioskService extends SqlService {
     super(db);
   }
 
+  /** The gate of a center's own computer. No id goes back: only what the screen shows. */
   async info(centerId: number) {
-    const c = await this.one(`SELECT id, name, logo FROM education_centers WHERE id = :c`, { c: centerId });
+    const c = await this.one(`SELECT name, logo FROM education_centers WHERE id = :c`, { c: centerId });
     if (!c) throw new NotFoundException('Markaz topilmadi');
-    return { id: Number(c.id), name: c.name, logo: c.logo || null, server_now: new Date().toISOString() };
+    return { name: c.name, logo: c.logo || null, server_now: new Date().toISOString() };
   }
 
-  async join(centerId: number, body: any, ip: string) {
+  /** The shared CD site (no center in the address): the phone number finds the booking. */
+  infoAny() {
+    return { name: null, logo: null, server_now: new Date().toISOString() };
+  }
+
+  /** `centerId` null: today's booking for this phone in any center (the shared CD site). */
+  async join(centerId: number | null, body: any, ip: string) {
     throttle(ip || '?');
     const k = phoneKey(body?.phone);
     if (k.length < 9) throw new BadRequestException('Telefon raqamingizni to‘liq kiriting');
     const b = await this.one(
-      `SELECT b.id, b.student_id, b.guest_name, st.first_name, st.last_name, s.title, s.starts_at, s.price, b.paid, b.submitted_at
+      `SELECT b.id, b.student_id, b.guest_name, st.first_name, st.last_name, s.title, s.starts_at, s.price, b.paid, b.submitted_at,
+              ec.name AS center_name, ec.logo AS center_logo
          FROM mock_bookings b JOIN mock_sessions s ON s.id = b.session_id LEFT JOIN students st ON st.id = b.student_id
-        WHERE b.center_id = :c AND b.status <> 'cancelled' AND s.is_active AND s.status IN ('scheduled', 'live')
+         LEFT JOIN education_centers ec ON ec.id = b.center_id
+        WHERE (CAST(:c AS integer) IS NULL OR b.center_id = CAST(:c AS integer)) AND b.status <> 'cancelled' AND s.is_active AND s.status IN ('scheduled', 'live')
           AND (s.starts_at AT TIME ZONE 'Asia/Tashkent')::date = (NOW() AT TIME ZONE 'Asia/Tashkent')::date
           AND (b.phone_key = :k OR RIGHT(regexp_replace(COALESCE(st.phone_number, ''), '\\D', '', 'g'), 9) = :k)
         ORDER BY ABS(EXTRACT(EPOCH FROM (s.starts_at - NOW()))) LIMIT 1`,
-      { c: centerId, k },
+      { c: centerId ?? null, k },
     );
     if (!b) throw new NotFoundException('Bugun bu raqam bilan mockka yozilish topilmadi. Administratorga murojaat qiling.');
     if (b.submitted_at) throw new BadRequestException('Siz bu imtihonni topshirib bo‘lgansiz');
@@ -62,14 +71,16 @@ export class KioskService extends SqlService {
       { t: sha(token), seat, id: b.id },
     );
     const name = b.student_id ? `${b.first_name || ''} ${b.last_name || ''}`.trim() : b.guest_name;
-    return { token, name, title: b.title, starts_at: b.starts_at };
+    return { token, name, title: b.title, starts_at: b.starts_at, center: { name: b.center_name || null, logo: b.center_logo || null } };
   }
 
   private async byToken(token: string) {
     if (!token || token.length < 20) throw new UnauthorizedException('Kirish tugagan');
     const b = await this.one(
-      `SELECT b.*, st.first_name, st.last_name, s.title, s.starts_at, s.started_at, s.status AS s_status, s.l_sec, s.r_sec, s.w_sec, s.test_id, s.price
+      `SELECT b.*, st.first_name, st.last_name, s.title, s.starts_at, s.started_at, s.status AS s_status, s.l_sec, s.r_sec, s.w_sec, s.test_id AS s_test_id, s.price,
+              ec.name AS center_name, ec.logo AS center_logo
          FROM mock_bookings b JOIN mock_sessions s ON s.id = b.session_id LEFT JOIN students st ON st.id = b.student_id
+         LEFT JOIN education_centers ec ON ec.id = b.center_id
         WHERE b.kiosk_token = :t AND b.status <> 'cancelled'`,
       { t: sha(token) },
     );
@@ -92,6 +103,7 @@ export class KioskService extends SqlService {
       title: b.title,
       starts_at: b.starts_at,
       paid: !!b.paid || Number(b.price) === 0,
+      center: { name: b.center_name || null, logo: b.center_logo || null },
       server_now: now,
       section: tl ? this.mock.sectionAt(tl, now) : null,
       timeline: tl,
@@ -105,7 +117,9 @@ export class KioskService extends SqlService {
     if (!b.admitted_at || !tl) throw new BadRequestException('Imtihon hali boshlanmadi');
     if (tl.start - Date.now() > 90_000) throw new BadRequestException('Imtihon hali boshlanmadi');
     if (b.submitted_at || Date.now() >= tl.wEnd) throw new BadRequestException('Imtihon tugagan');
-    const t = await this.mock.loadTest(Number(b.test_id));
+    // The candidate's own test, drawn at start; drawn now if they were let in after it.
+    const testId = b.test_id ? Number(b.test_id) : await this.mock.drawTest(Number(b.id));
+    const t = await this.mock.loadTest(testId);
     return {
       paper: this.mock.paperOf(t),
       answers: b.answers || {},

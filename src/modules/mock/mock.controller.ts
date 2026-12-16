@@ -231,6 +231,19 @@ export class MockController {
     return this.svc.publicBook(centerId, b);
   }
 
+  /* The shared CD site: nothing in the address but the site itself. */
+  @Public()
+  @Get('kiosk/info')
+  kioskInfoAny() {
+    return this.kiosk.infoAny();
+  }
+
+  @Public()
+  @Post('kiosk/join')
+  kioskJoinAny(@Body() b: any, @Req() req: any) {
+    return this.kiosk.join(null, b, ip(req));
+  }
+
   @Public()
   @Get('kiosk/:centerId/info')
   kioskInfo(@Param('centerId', ParseIntPipe) centerId: number) {

@@ -10,6 +10,7 @@ import { RoomModel } from '../rooms/entities/room.entity';
 import { GroupLessonModel } from '../group-lesson/entities/group-lesson.entity';
 import { AttendanceModel } from '../attendence/model/attendence.entity';
 import { GroupStudentModel } from '../group_student_model';
+import { scopedBranchId } from '../../common/tenant-context';
 
 @Injectable()
 export class DashboardService {
@@ -97,10 +98,11 @@ export class DashboardService {
         FROM group_students gs
         JOIN groups g ON g.id = gs.group_id
         WHERE g.center_id = $1 AND gs.joined_date >= $2
+          AND ($3::bigint IS NULL OR g.branch_id = $3::bigint)
         GROUP BY month
         ORDER BY month
       `, {
-        bind: [center_id, new Date(now.getFullYear() - 1, now.getMonth(), 1)],
+        bind: [center_id, new Date(now.getFullYear() - 1, now.getMonth(), 1), scopedBranchId() ?? null],
         type: QueryTypes.SELECT,
       });
     } else {

@@ -138,6 +138,10 @@ export class MockService extends SqlService implements OnModuleInit {
         booking_id INTEGER NOT NULL UNIQUE REFERENCES mock_bookings(id) ON DELETE CASCADE,
         fc NUMERIC(3,1), lr NUMERIC(3,1), gra NUMERIC(3,1), p NUMERIC(3,1), band NUMERIC(3,1), feedback TEXT,
         examiner_id INTEGER, kind VARCHAR(12), scored_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`,
+      // Each candidate gets their own test, drawn when the exam starts; a session no longer names one.
+      `ALTER TABLE mock_bookings ADD COLUMN IF NOT EXISTS test_id INTEGER REFERENCES mock_tests(id)`,
+      `CREATE INDEX IF NOT EXISTS mock_bookings_test ON mock_bookings (test_id)`,
+      `ALTER TABLE mock_sessions ALTER COLUMN test_id DROP NOT NULL`,
     ];
     for (const s of sql) await this.exec(s);
   }
@@ -166,15 +170,83 @@ export class MockService extends SqlService implements OnModuleInit {
   private async editableTest(req: any, id: number) {
     const t = await this.readableTest(req, id);
     if (t.center_id === null && this.who(req).kind !== 'super_admin') throw new ForbiddenException('Umumiy bazadagi testni faqat super admin o‘zgartiradi. Nusxa oling.');
-    const used = await this.one(`SELECT 1 AS x FROM mock_sessions WHERE test_id = :id AND started_at IS NOT NULL LIMIT 1`, { id });
+    const used = await this.testUsed(id);
     if (used) throw new BadRequestException('Bu test imtihonda ishlatilgan, natijalar buzilmasligi uchun o‘zgartirib bo‘lmaydi. Nusxa oling.');
     return t;
+  }
+
+  /** Used in an exam: named by a started session, or drawn for a candidate. */
+  private testUsed(id: number) {
+    return this.one(
+      `SELECT 1 AS x WHERE EXISTS (SELECT 1 FROM mock_sessions WHERE test_id = :id AND started_at IS NOT NULL)
+          OR EXISTS (SELECT 1 FROM mock_bookings WHERE test_id = :id)`,
+      { id },
+    );
+  }
+
+  /** Complete tests a center may draw from: its own and the shared bank (40 listening, 40 reading, two writing tasks). */
+  private readyTestsSql = `
+    SELECT t.id FROM mock_tests t
+     WHERE (t.center_id = :c OR t.center_id IS NULL)
+       AND (SELECT COALESCE(SUM(g.q_count), 0) FROM mock_groups g JOIN mock_parts p ON p.id = g.part_id WHERE p.test_id = t.id AND p.skill = 'listening') = 40
+       AND (SELECT COALESCE(SUM(g.q_count), 0) FROM mock_groups g JOIN mock_parts p ON p.id = g.part_id WHERE p.test_id = t.id AND p.skill = 'reading') = 40
+       AND (SELECT COUNT(*) FROM mock_parts p WHERE p.test_id = t.id AND p.skill = 'writing' AND COALESCE(p.instructions, '') <> '') = 2`;
+
+  async readyTestCount(centerId: number) {
+    const r = await this.one(`SELECT COUNT(*) AS n FROM (${this.readyTestsSql}) x`, { c: centerId });
+    return Number(r?.n) || 0;
+  }
+
+  /**
+   * Draws a test for one candidate at random from the center's complete tests, leaving out the ones
+   * this person (same student, or same phone for a guest) already sat; if they sat them all, the one
+   * they sat least often. A session made before random tests keeps its own test.
+   */
+  async drawTest(bookingId: number): Promise<number> {
+    const b = await this.one(
+      `SELECT b.id, b.test_id, b.student_id, b.phone_key, b.center_id, s.test_id AS s_test FROM mock_bookings b JOIN mock_sessions s ON s.id = b.session_id WHERE b.id = :id`,
+      { id: bookingId },
+    );
+    if (!b) throw new NotFoundException('Yozilish topilmadi');
+    if (b.test_id) return Number(b.test_id);
+    let testId = b.s_test ? Number(b.s_test) : 0;
+    if (!testId) {
+      const pick = await this.one(
+        `WITH ready AS (${this.readyTestsSql}),
+              mine AS (
+                SELECT COALESCE(o.test_id, os.test_id) AS test_id, COUNT(*) AS n
+                  FROM mock_bookings o JOIN mock_sessions os ON os.id = o.session_id
+                 WHERE o.id <> :b AND o.status <> 'cancelled' AND COALESCE(o.test_id, os.test_id) IS NOT NULL
+                   AND (o.admitted_at IS NOT NULL OR o.submitted_at IS NOT NULL OR o.test_id IS NOT NULL)
+                   AND ((CAST(:st AS bigint) IS NOT NULL AND o.student_id = CAST(:st AS bigint))
+                        OR (:pk <> '' AND o.phone_key = :pk))
+                 GROUP BY 1)
+         SELECT r.id FROM ready r LEFT JOIN mine m ON m.test_id = r.id
+          ORDER BY COALESCE(m.n, 0), random() LIMIT 1`,
+        { c: Number(b.center_id), b: bookingId, st: b.student_id ?? null, pk: b.phone_key || '' },
+      );
+      if (!pick) throw new BadRequestException('Bazada to‘liq test yo‘q: kamida bitta testda 40 listening, 40 reading va ikki writing task bo‘lsin');
+      testId = Number(pick.id);
+    }
+    // Only the first draw sticks, so two computers asking at once agree.
+    await this.exec(`UPDATE mock_bookings SET test_id = :t WHERE id = :id AND test_id IS NULL`, { t: testId, id: bookingId });
+    const cur = await this.one(`SELECT test_id FROM mock_bookings WHERE id = :id`, { id: bookingId });
+    return Number(cur.test_id);
+  }
+
+  /** Draws a test for every admitted candidate of a session that has none yet. */
+  async drawTests(sessionId: number) {
+    const rows = await this.q(
+      `SELECT id FROM mock_bookings WHERE session_id = :id AND status <> 'cancelled' AND admitted_at IS NOT NULL AND test_id IS NULL`,
+      { id: sessionId },
+    );
+    for (const r of rows) await this.drawTest(Number(r.id));
   }
 
   async listTests(req: any) {
     const c = this.bankCenter(req);
     const rows = await this.q(
-      `SELECT t.*, (SELECT COUNT(*) FROM mock_sessions s WHERE s.test_id = t.id AND s.center_id = :c) AS sessions,
+      `SELECT t.*, (SELECT COUNT(DISTINCT s.id) FROM mock_sessions s WHERE s.center_id = :c AND (s.test_id = t.id OR EXISTS (SELECT 1 FROM mock_bookings b WHERE b.session_id = s.id AND b.test_id = t.id))) AS sessions,
               (SELECT COALESCE(SUM(g.q_count), 0) FROM mock_groups g JOIN mock_parts p ON p.id = g.part_id WHERE p.test_id = t.id AND p.skill = 'listening') AS lq,
               (SELECT COALESCE(SUM(g.q_count), 0) FROM mock_groups g JOIN mock_parts p ON p.id = g.part_id WHERE p.test_id = t.id AND p.skill = 'reading') AS rq,
               (SELECT COUNT(*) FROM mock_parts p WHERE p.test_id = t.id AND p.skill = 'writing' AND COALESCE(p.instructions, '') <> '') AS wq
@@ -240,8 +312,11 @@ export class MockService extends SqlService implements OnModuleInit {
   async deleteTest(req: any, id: number) {
     const t = await this.readableTest(req, id);
     if (t.center_id === null && this.who(req).kind !== 'super_admin') throw new ForbiddenException('Umumiy bazadagi testni faqat super admin o‘chiradi');
-    const used = await this.one(`SELECT 1 AS x FROM mock_sessions WHERE test_id = :id LIMIT 1`, { id });
-    if (used) throw new BadRequestException('Bu testga mock sessiya biriktirilgan. Avval sessiyani o‘chiring.');
+    const used = await this.one(
+      `SELECT 1 AS x WHERE EXISTS (SELECT 1 FROM mock_sessions WHERE test_id = :id) OR EXISTS (SELECT 1 FROM mock_bookings WHERE test_id = :id)`,
+      { id },
+    );
+    if (used) throw new BadRequestException('Bu test imtihonda ishlatilgan, o‘chirib bo‘lmaydi.');
     await this.exec(`DELETE FROM mock_tests WHERE id = :id`, { id });
     return { ok: true };
   }
@@ -326,7 +401,7 @@ export class MockService extends SqlService implements OnModuleInit {
   async getTest(req: any, id: number) {
     const t = await this.readableTest(req, id);
     const loaded = await this.loadTest(Number(t.id));
-    const used = await this.one(`SELECT 1 AS x FROM mock_sessions WHERE test_id = :id AND started_at IS NOT NULL LIMIT 1`, { id });
+    const used = await this.testUsed(id);
     return {
       ...loaded,
       shared: loaded.center_id === null,
@@ -437,7 +512,7 @@ export class MockService extends SqlService implements OnModuleInit {
         audio: p.skill === 'listening' ? p.audio : null,
         image: p.image,
         min_words: p.min_words,
-        groups: p.groups.map((g) => ({ id: g.id, type: g.type, instructions: g.instructions, from: g.from, count: g.count, content: publicGroup(g.type, g.content) })),
+        groups: p.groups.map((g) => ({ type: g.type, instructions: g.instructions, from: g.from, count: g.count, content: publicGroup(g.type, g.content) })),
       })),
     };
   }
@@ -509,7 +584,7 @@ export class MockService extends SqlService implements OnModuleInit {
     const tl = this.timeline(s);
     return {
       id: Number(s.id),
-      test_id: Number(s.test_id),
+      test_id: s.test_id ? Number(s.test_id) : null,
       test_title: s.test_title || null,
       title: s.title,
       starts_at: s.starts_at,
@@ -536,7 +611,7 @@ export class MockService extends SqlService implements OnModuleInit {
               (SELECT COUNT(*) FROM mock_bookings b WHERE b.session_id = s.id AND b.status <> 'cancelled') AS booked,
               (SELECT COUNT(*) FROM mock_bookings b WHERE b.session_id = s.id AND b.status <> 'cancelled' AND b.waiting_at IS NOT NULL AND b.admitted_at IS NULL) AS waiting,
               (SELECT COUNT(*) FROM mock_bookings b WHERE b.session_id = s.id AND b.status <> 'cancelled' AND b.admitted_at IS NOT NULL) AS admitted
-         FROM mock_sessions s JOIN mock_tests t ON t.id = s.test_id
+         FROM mock_sessions s LEFT JOIN mock_tests t ON t.id = s.test_id
         WHERE s.center_id = :c
           AND (CAST(:f AS date) IS NULL OR (s.starts_at AT TIME ZONE 'Asia/Tashkent')::date >= CAST(:f AS date))
           AND (CAST(:t AS date) IS NULL OR (s.starts_at AT TIME ZONE 'Asia/Tashkent')::date <= CAST(:t AS date))
@@ -560,12 +635,17 @@ export class MockService extends SqlService implements OnModuleInit {
       });
       return this.getSession(req, id!);
     }
-    const testId = b?.test_id !== undefined ? int(b.test_id, 'Test', 1) : Number(cur?.test_id);
-    if (!testId) throw new BadRequestException('Testni tanlang');
-    const t = await this.loadTest(testId);
-    if (t.center_id !== null && t.center_id !== c) throw new NotFoundException('Test topilmadi');
-    const ready = t.totals.listening === 40 && t.totals.reading === 40 && t.parts.filter((p) => p.skill === 'writing' && p.instructions).length === 2;
-    if (!ready) throw new BadRequestException(`Test to‘liq emas: listening ${t.totals.listening}/40, reading ${t.totals.reading}/40, writing ikki task kerak`);
+    // Tests are drawn per candidate when the exam starts. An explicit test is still accepted from old clients.
+    const testId = b?.test_id ? int(b.test_id, 'Test', 1) : cur?.test_id ? Number(cur.test_id) : null;
+    let t: LoadedTest | null = null;
+    if (testId) {
+      t = await this.loadTest(testId);
+      if (t.center_id !== null && t.center_id !== c) throw new NotFoundException('Test topilmadi');
+      const ready = t.totals.listening === 40 && t.totals.reading === 40 && t.parts.filter((p) => p.skill === 'writing' && p.instructions).length === 2;
+      if (!ready) throw new BadRequestException(`Test to‘liq emas: listening ${t.totals.listening}/40, reading ${t.totals.reading}/40, writing ikki task kerak`);
+    } else if (!(await this.readyTestCount(c))) {
+      throw new BadRequestException('Bazada to‘liq test yo‘q. Avval kamida bitta test tayyorlang (40 listening, 40 reading, 2 writing).');
+    }
     const v = {
       test_id: testId,
       title: b?.title !== undefined ? text(b.title, 200) : cur?.title || '',
@@ -576,7 +656,7 @@ export class MockService extends SqlService implements OnModuleInit {
       is_active: b?.is_active !== undefined ? !!b.is_active : cur ? !!cur.is_active : true,
       results_at: b?.results_at !== undefined ? (b.results_at ? this.parseMoment(b.results_at, 'Natija sanasi') : null) : cur?.results_at ?? null,
     };
-    if (!v.title) v.title = t.title;
+    if (!v.title) v.title = t?.title || 'IELTS Mock';
     if (!v.starts_at) throw new BadRequestException('Sana va vaqtni tanlang');
     if (v.results_at && new Date(v.results_at).getTime() < new Date(v.starts_at).getTime())
       throw new BadRequestException('Natija sanasi imtihondan keyin bo‘lsin');
@@ -617,9 +697,9 @@ export class MockService extends SqlService implements OnModuleInit {
 
   async getSession(req: any, id: number) {
     const s = await this.ownSession(req, id);
-    const test = await this.one(`SELECT title FROM mock_tests WHERE id = :t`, { t: s.test_id });
+    const test = s.test_id ? await this.one(`SELECT title FROM mock_tests WHERE id = :t`, { t: s.test_id }) : null;
     const rows = await this.q(
-      `SELECT b.*, st.first_name, st.last_name, st.phone_number,
+      `SELECT b.*, st.first_name, st.last_name, st.phone_number, bt.title AS test_title,
               t.first_name AS checker_first, t.last_name AS checker_last,
               sp.id AS speaking_id, sl.starts_at AS speaking_at, sp.band AS speaking_band,
               (SELECT COUNT(*) FROM mock_writing_scores w WHERE w.booking_id = b.id) AS w_scored,
@@ -627,6 +707,7 @@ export class MockService extends SqlService implements OnModuleInit {
          FROM mock_bookings b
          LEFT JOIN students st ON st.id = b.student_id
          LEFT JOIN teachers t ON t.id = b.writing_checker_id
+         LEFT JOIN mock_tests bt ON bt.id = b.test_id
          LEFT JOIN mock_speaking sp ON sp.booking_id = b.id
          LEFT JOIN mock_speaking_slots sl ON sl.id = sp.slot_id
         WHERE b.session_id = :id ORDER BY b.status = 'cancelled', b.created_at`,
@@ -652,6 +733,8 @@ export class MockService extends SqlService implements OnModuleInit {
           status: b.status,
           paid: !!b.paid,
           seat: num(b.seat),
+          test_id: num(b.test_id),
+          test_title: b.test_title || test?.title || null,
           waiting: !!b.waiting_at && !b.admitted_at,
           admitted: !!b.admitted_at,
           saved_at: b.saved_at,
@@ -685,7 +768,11 @@ export class MockService extends SqlService implements OnModuleInit {
     const admitted = await this.one(`SELECT COUNT(*) AS n FROM mock_bookings WHERE session_id = :id AND status <> 'cancelled' AND admitted_at IS NOT NULL`, { id });
     if (!Number(admitted.n)) throw new BadRequestException('Hali hech kimga ruxsat berilmagan');
     const delay = b?.delay !== undefined ? int(b.delay, 'Kutish', 5, 300) : 15;
-    const t = await this.one(`SELECT * FROM mock_tests WHERE id = :t`, { t: s.test_id });
+    // One clock for the room, so every candidate keeps the standard lengths whatever test they drew.
+    const t = s.test_id
+      ? await this.one(`SELECT * FROM mock_tests WHERE id = :t`, { t: s.test_id })
+      : { listening_minutes: 30, review_minutes: 2, reading_minutes: 60, writing_minutes: 60 };
+    if (!s.test_id && !(await this.readyTestCount(Number(s.center_id)))) throw new BadRequestException('Bazada to‘liq test yo‘q');
     await this.exec(
       `UPDATE mock_sessions SET status = 'live', started_at = NOW() + make_interval(secs => :d), l_sec = :l, r_sec = :r, w_sec = :w WHERE id = :id AND started_at IS NULL`,
       {
@@ -696,6 +783,7 @@ export class MockService extends SqlService implements OnModuleInit {
         w: Number(t.writing_minutes) * 60,
       },
     );
+    await this.drawTests(id);
     return this.getSession(req, id);
   }
 
@@ -728,6 +816,7 @@ export class MockService extends SqlService implements OnModuleInit {
     const unpaid = Number(s.price) > 0 ? rows.filter((r) => !r.paid) : [];
     const ok = rows.filter((r) => !unpaid.includes(r));
     if (ok.length) await this.exec(`UPDATE mock_bookings SET admitted_at = NOW() WHERE id IN (:ids)`, { ids: ok.map((r) => r.id) });
+    if (ok.length && s.started_at) await this.drawTests(id);
     return { admitted: ok.length, unpaid: unpaid.length };
   }
 
@@ -1271,7 +1360,7 @@ export class MockService extends SqlService implements OnModuleInit {
   /** The full result of one mock: every question, the writing with its scores, the speaking scores. */
   async examDetail(req: any, bookingId: number) {
     const b = await this.one(
-      `SELECT b.*, s.title, s.starts_at, s.test_id, s.results_at, s.center_id AS s_center FROM mock_bookings b JOIN mock_sessions s ON s.id = b.session_id WHERE b.id = :id AND b.status <> 'cancelled'`,
+      `SELECT b.*, s.title, s.starts_at, COALESCE(b.test_id, s.test_id) AS test_id, s.results_at, s.center_id AS s_center FROM mock_bookings b JOIN mock_sessions s ON s.id = b.session_id WHERE b.id = :id AND b.status <> 'cancelled'`,
       { id: bookingId },
     );
     if (!b) throw new NotFoundException('Natija topilmadi');
@@ -1412,10 +1501,18 @@ export class MockService extends SqlService implements OnModuleInit {
   async finalize(sessionId: number) {
     const s = await this.one(`SELECT * FROM mock_sessions WHERE id = :id`, { id: sessionId });
     if (!s?.started_at) return;
-    const t = await this.loadTest(Number(s.test_id));
-    const rows = await this.q(`SELECT id, answers FROM mock_bookings WHERE session_id = :id AND status <> 'cancelled' AND admitted_at IS NOT NULL`, { id: sessionId });
+    // Anyone let in without a drawn test (never opened the paper) still gets one, so their sheet can be marked.
+    await this.drawTests(sessionId).catch(() => undefined);
+    const rows = await this.q(
+      `SELECT id, answers, COALESCE(test_id, CAST(:st AS integer)) AS test_id FROM mock_bookings WHERE session_id = :id AND status <> 'cancelled' AND admitted_at IS NOT NULL`,
+      { id: sessionId, st: s.test_id ?? null },
+    );
+    const tests = new Map<number, LoadedTest>();
     for (const r of rows) {
-      const { raw } = this.mark(t, r.answers || {});
+      if (!r.test_id) continue;
+      const tid = Number(r.test_id);
+      if (!tests.has(tid)) tests.set(tid, await this.loadTest(tid));
+      const { raw } = this.mark(tests.get(tid)!, r.answers || {});
       await this.exec(
         `UPDATE mock_bookings SET listening_raw = :l, reading_raw = :r, submitted_at = COALESCE(submitted_at, NOW()), kiosk_token = NULL WHERE id = :id`,
         { id: r.id, l: raw.listening, r: raw.reading },

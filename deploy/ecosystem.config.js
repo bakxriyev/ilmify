@@ -19,7 +19,7 @@ function envFile(file) {
 module.exports = {
   apps: [
     {
-      name: 'backend',
+      name: 'ilmify-backend',
       cwd: root, // uploads/ is served relative to this folder
       script: 'dist/src/main.js',
       instances: 1, // on a 4+ core server: 'max' with exec_mode 'cluster' (crons stay in instance 0)

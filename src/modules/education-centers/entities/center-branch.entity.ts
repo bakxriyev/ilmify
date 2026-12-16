@@ -19,6 +19,12 @@ export class CenterBranchModel extends Model {
   @Column({ type: DataType.STRING, allowNull: true })
   phone: string;
 
+  @Column({ type: DataType.BOOLEAN, allowNull: false, defaultValue: false })
+  is_main: boolean;
+
+  @Column({ type: DataType.INTEGER, allowNull: false, defaultValue: 0 })
+  sort_order: number;
+
   @BelongsTo(() => EducationCenterModel)
   center: EducationCenterModel;
 }

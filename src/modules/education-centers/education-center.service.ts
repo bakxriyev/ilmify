@@ -3,6 +3,7 @@ import { Cron } from '@nestjs/schedule';
 import { InjectModel } from '@nestjs/sequelize';
 import { EducationCenterModel } from './entities/education-center.entity';
 import { CenterBranchModel } from './entities/center-branch.entity';
+import { forgetBranches } from '../../common/branch-cache';
 import { TariffModel } from '../tariffs/entities/tariff.entity';
 import { TariffService } from '../tariffs/tariff.service';
 import { AdminModel } from '../admin/model/admin.entity';
@@ -335,7 +336,9 @@ export class EducationCenterService implements OnModuleInit {
 
   async addBranch(centerId: number, dto: { name: string; location?: string; phone?: string }) {
     await this.findOne(centerId);
-    return this.branchModel.create({ center_id: centerId, ...dto });
+    const created = await this.branchModel.create({ center_id: centerId, ...dto });
+    forgetBranches(centerId);
+    return created;
   }
 
   async getBranches(centerId: number) {
@@ -352,6 +355,7 @@ export class EducationCenterService implements OnModuleInit {
     const branch = await this.branchModel.findByPk(branchId);
     if (!branch) throw new NotFoundException('Filial topilmadi');
     await branch.destroy();
+    forgetBranches(Number(branch.center_id));
     return { message: 'Filial o\'chirildi' };
   }
 

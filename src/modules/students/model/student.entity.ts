@@ -108,6 +108,10 @@ coins: StudentCoinsModel;
   @Column({ type: DataType.BIGINT, allowNull: true })
   center_id: number;
 
+  /** Branch (filial). Filled by the database when left empty; see BranchSchemaService. */
+  @Column({ type: DataType.BIGINT, allowNull: true })
+  branch_id: number;
+
   @BelongsTo(() => EducationCenterModel)
   center: EducationCenterModel;
 }

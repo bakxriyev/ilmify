@@ -3,6 +3,7 @@ import { FamilyService } from '../telegram-bot/family.service';
 import { InjectModel, InjectConnection } from '@nestjs/sequelize';
 import { Op, Sequelize, WhereOptions } from 'sequelize';
 import { QueryTypes } from 'sequelize';
+import { scopedBranchId } from '../../common/tenant-context';
 import { PaymentModel, PaymentStatus } from './entities/payment.entity';
 import { ReceiptModel, ReceiptStatus } from '../receipt/entities/receipt.entity';
 import { StudentModel } from '../students/model/student.entity';
@@ -246,7 +247,13 @@ export class PaymentService {
       where: relationWhere,
       include: [
         studentInclude,
-        { model: GroupModel, as: 'group', attributes: ['id', 'name', 'monthly_price'] },
+        // Includes skip the branch hooks: the roster follows the group's branch explicitly.
+        {
+          model: GroupModel,
+          as: 'group',
+          attributes: ['id', 'name', 'monthly_price'],
+          ...(scopedBranchId() ? { where: { branch_id: scopedBranchId() }, required: true } : {}),
+        },
       ],
     });
 

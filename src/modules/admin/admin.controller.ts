@@ -116,6 +116,7 @@ export class AdminController {
   @Post('directors/admins')
   async createCenterAdmin(@Body() dto: CreateAdminDto, @Request() req) {
     const user = this.getCurrentUser(req);
+    onlyDirectorAssignsBranch(user, dto);
     return this.adminService.createCenterAdmin(dto, user.center_id);
   }
 
@@ -138,6 +139,7 @@ export class AdminController {
     const user = this.getCurrentUser(req);
     const admin = await this.adminService.findOne(id);
     if (admin.center_id !== user.center_id) throw new UnauthorizedException('Siz faqat o\'z markazingiz adminlarini tahrirlay olasiz');
+    onlyDirectorAssignsBranch(user, dto);
     return this.adminService.updateAdmin(id, dto);
   }
 
@@ -201,6 +203,8 @@ export class AdminController {
     @Param('id', ParseIntPipe) id: number,
     @Body() updateAdminDto: UpdateAdminDto,
   ) {
+    // Branch assignment goes through /admin/directors/admins/:id only.
+    delete (updateAdminDto as any).branch_id;
     return this.adminService.update(id, updateAdminDto);
   }
 
@@ -231,4 +235,14 @@ export class AdminController {
   remove(@Param('id', ParseIntPipe) id: number) {
     return this.adminService.remove(id);
   }
+}
+/** Which branch an admin works in is the director's call; anyone else's value is dropped. */
+function onlyDirectorAssignsBranch(user: { role?: string }, dto: any) {
+  if (!dto || !('branch_id' in dto)) return;
+  if (user?.role !== 'director' && user?.role !== 'super_admin') {
+    delete dto.branch_id;
+    return;
+  }
+  const n = Number(dto.branch_id);
+  dto.branch_id = Number.isInteger(n) && n > 0 ? n : null;
 }

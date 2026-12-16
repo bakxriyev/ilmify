@@ -5,6 +5,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { FamilyService } from '../telegram-bot/family.service';
+import { BotRuntimeService } from '../telegram-bot/bot-runtime.service';
 import { InjectModel } from '@nestjs/sequelize';
 import { AttendanceModel } from './model/attendence.entity';
 import { GroupLessonModel } from '../group-lesson/entities/group-lesson.entity';
@@ -35,6 +36,7 @@ export class AttendanceService {
     private groupStudentRepo: typeof GroupStudentModel,
   
     @Optional() private readonly family?: FamilyService,
+    @Optional() private readonly tgBot?: BotRuntimeService,
   ) {}
 
   private normalizeDate(date: string) {
@@ -144,6 +146,7 @@ export class AttendanceService {
 
     // Families in the parents' Telegram group hear about their children (never blocks the save).
     void this.family?.attendanceSaved(Number(dto.lesson_id));
+    void this.tgBot?.classAttendance(Number(dto.lesson_id));
     return result;
   }
 

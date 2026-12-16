@@ -10,6 +10,8 @@ import { TelegramBotService } from './telegram-bot.service';
 import { TelegramBotController } from './telegram-bot.controller';
 import { BotManagerService } from './bot-manager.service';
 import { FamilyService } from './family.service';
+import { BotRuntimeService } from './bot-runtime.service';
+import { TelegramAdminService } from './telegram-admin.service';
 
 /** Global so attendance, payments and homework can tell families without importing this module. */
 @Global()
@@ -25,7 +27,7 @@ import { FamilyService } from './family.service';
     ]),
   ],
   controllers: [TelegramBotController],
-  providers: [TelegramBotService, BotManagerService, FamilyService],
-  exports: [TelegramBotService, BotManagerService, FamilyService],
+  providers: [TelegramBotService, BotManagerService, FamilyService, BotRuntimeService, TelegramAdminService],
+  exports: [TelegramBotService, BotManagerService, FamilyService, BotRuntimeService],
 })
 export class TelegramBotModule {}

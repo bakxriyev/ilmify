@@ -28,6 +28,14 @@ import { ApiTags, ApiOperation, ApiBearerAuth, ApiResponse } from '@nestjs/swagg
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
+  /** Sign-in from the center's Telegram web app (Telegram's signed launch data instead of a password). */
+  @Public()
+  @Post('telegram')
+  async telegramLogin(@Body() body: any, @Req() req: any) {
+    const ip = req.ip || req.headers['x-forwarded-for'] || 'Unknown IP';
+    return this.authService.loginWithTelegram(Number(body?.center_id), String(body?.init_data || ''), req.headers['user-agent'], ip);
+  }
+
   /**
    * LOGIN - HAR SAFAR yangi device yaratiladi
    */

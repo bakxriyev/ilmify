@@ -1,8 +1,9 @@
-import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, OnModuleInit, Optional } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { InjectConnection } from '@nestjs/sequelize';
 import { Sequelize } from 'sequelize';
 import { int, SqlService, text } from '../../common/sql-service';
+import { BotRuntimeService } from '../telegram-bot/bot-runtime.service';
 import { NotificationService } from '../notification/notification.service';
 import { SmsService } from '../sms/sms.service';
 import {
@@ -81,6 +82,7 @@ export class MockService extends SqlService implements OnModuleInit {
     @InjectConnection() db: Sequelize,
     private readonly notifications: NotificationService,
     private readonly sms: SmsService,
+    @Optional() private readonly tgBot?: BotRuntimeService,
   ) {
     super(db);
   }
@@ -1553,6 +1555,8 @@ export class MockService extends SqlService implements OnModuleInit {
     const res = await this.resultsFor(rows.map((r) => Number(r.id)));
     for (const r of rows) {
       await this.exec(`UPDATE mock_bookings SET notified_at = NOW() WHERE id = :id`, { id: r.id });
+      // The result card as a PDF to the student's and parents' Telegram chats.
+      void this.tgBot?.mockPublished(Number(r.id));
       const ov = res.get(Number(r.id))?.overall;
       const overall = ov === null || ov === undefined ? '' : Number(ov).toFixed(1);
       const title = `IELTS mock natijasi: ${overall ?? ''}`.trim();

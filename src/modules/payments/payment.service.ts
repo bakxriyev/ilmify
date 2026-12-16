@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException, BadRequestException, Logger, Optional } from '@nestjs/common';
 import { FamilyService } from '../telegram-bot/family.service';
+import { BotRuntimeService } from '../telegram-bot/bot-runtime.service';
 import { InjectModel, InjectConnection } from '@nestjs/sequelize';
 import { Op, Sequelize, WhereOptions } from 'sequelize';
 import { QueryTypes } from 'sequelize';
@@ -45,6 +46,7 @@ export class PaymentService {
     private cacheService: CacheService,
     @InjectConnection() private sequelize: Sequelize,
     @Optional() private readonly family?: FamilyService,
+    @Optional() private readonly tgBot?: BotRuntimeService,
   ) {}
 
   async create(dto: CreatePaymentDto, user?: any) {
@@ -1672,7 +1674,19 @@ export class PaymentService {
 
       // The family's Telegram group (parents' chat with the center's bot).
       if (message && this.family) {
-        await this.family.toFamilies(Number(centerId), studentId, message.replace('👤 Student:', '👤 Farzandingiz:'));
+        // The student's own chat got the receipt above; families and parents' private chats get it here.
+        await this.family.toFamilies(Number(centerId), studentId, message.replace('👤 Student:', '👤 Farzandingiz:'), chat?.chat_id ?? null);
+      }
+      // The receipt as a PDF (student, parents, family groups).
+      if (message && this.tgBot && payment.id) void this.tgBot.sendReceipt(Number(payment.id));
+
+      // The class group gets a short notice (no amounts).
+      if (message && this.tgBot) {
+        if (payment.group_id) {
+          await this.tgBot
+            .classPayment(Number(payment.group_id), `${student.first_name || ''} ${student.last_name || ''}`.trim(), Number(payment.month), Number(payment.year), remainingDebt <= 0)
+            .catch(() => undefined);
+        }
       }
 
       // In-app notification yuborish

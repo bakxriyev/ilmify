@@ -95,6 +95,79 @@ export class AuthService {
 
   console.log(`Password verified ✓`);
 
+  return this.startSession(student, deviceInfo, ipAddress);
+}
+
+/**
+ * Signs a student in from the center's Telegram web app: Telegram signs the launch data with the
+ * bot's token, and the Telegram user must have signed in to that bot first (by sharing their own
+ * contact or with the app password), so no password is asked again.
+ */
+async loginWithTelegram(centerId: number, initData: string, deviceInfo?: string, ipAddress?: string): Promise<LoginResponse> {
+  const params = new URLSearchParams(String(initData || ''));
+  const hash = params.get('hash');
+  if (!hash || !centerId) throw new UnauthorizedException('Telegram maʼlumoti topilmadi');
+  const [bot]: any[] = await this.studentModel.sequelize!.query(
+    `SELECT bot_token FROM telegram_bots WHERE center_id = :c AND is_active = true AND COALESCE(bot_token, '') <> '' LIMIT 1`,
+    { replacements: { c: centerId }, type: 'SELECT' as any },
+  );
+  if (!bot?.bot_token) throw new UnauthorizedException('Markaz boti ulanmagan');
+  const check = [...params.entries()].filter(([k]) => k !== 'hash').sort(([x], [y]) => (x < y ? -1 : 1)).map(([k, v]) => `${k}=${v}`).join('\n');
+  const secret = crypto.createHmac('sha256', 'WebAppData').update(String(bot.bot_token)).digest();
+  const expected = crypto.createHmac('sha256', secret).update(check).digest('hex');
+  if (expected.length !== hash.length || !crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(hash))) {
+    throw new UnauthorizedException('Telegram imzosi notoʻgʻri');
+  }
+  const authDate = Number(params.get('auth_date')) || 0;
+  if (Date.now() / 1000 - authDate > 24 * 3600) throw new UnauthorizedException('Telegram maʼlumoti eskirgan, ilovani qayta oching');
+  let tgUser: any = null;
+  try {
+    tgUser = JSON.parse(params.get('user') || 'null');
+  } catch {
+    tgUser = null;
+  }
+  if (!tgUser?.id) throw new UnauthorizedException('Telegram foydalanuvchisi topilmadi');
+  const [chat]: any[] = await this.studentModel.sequelize!.query(
+    `SELECT student_id, parent_id FROM telegram_chats WHERE center_id = :c AND chat_id = :id AND (student_id IS NOT NULL OR parent_id IS NOT NULL) ORDER BY id LIMIT 1`,
+    { replacements: { c: centerId, id: tgUser.id }, type: 'SELECT' as any },
+  );
+  if (chat?.parent_id) {
+    // A parent signed in to the bot: the same 7-day parent token the parent login gives.
+    const [p]: any[] = await this.studentModel.sequelize!.query(
+      `SELECT id, first_name, last_name, phone_number, photo FROM parents WHERE id = :id`,
+      { replacements: { id: chat.parent_id }, type: 'SELECT' as any },
+    );
+    if (!p) throw new UnauthorizedException('Ota-ona topilmadi');
+    const access_token = require('jsonwebtoken').sign(
+      { sub: p.id, id: p.id, type: 'parent', phone_number: p.phone_number },
+      require('../../config/secrets').jwtSecret(),
+      { expiresIn: '7d' },
+    );
+    return { role: 'parent', access_token, parent: { id: p.id, first_name: p.first_name, last_name: p.last_name, phone_number: p.phone_number, photo: p.photo } } as any;
+  }
+  if (!chat?.student_id) throw new UnauthorizedException('Avval botda /start bosib, raqamingizni yuboring');
+  const student = await this.studentModel.findOne({
+    where: { id: chat.student_id, center_id: centerId } as any,
+    include: [
+      {
+        model: GroupModel,
+        include: [
+          { model: TeacherModel, as: 'mainTeacher', attributes: { exclude: ['password'] } },
+          { model: TeacherModel, as: 'supportTeacher', attributes: { exclude: ['password'] } },
+          { model: LevelModel, as: 'level' },
+        ],
+      },
+      { model: EducationCenterModel },
+    ],
+    attributes: { exclude: ['password'] },
+  });
+  if (!student) throw new UnauthorizedException('Oʻquvchi topilmadi');
+  if (!student.isActive) throw new UnauthorizedException('Akkount aktivlashtirilmagan');
+  return { role: 'student', ...(await this.startSession(student, deviceInfo || 'Telegram web app', ipAddress)) } as any;
+}
+
+/** A new device session with fresh tokens; earlier sessions of the student end (one device at a time). */
+private async startSession(student: any, deviceInfo?: string, ipAddress?: string): Promise<LoginResponse> {
   // ========== HAR SAFAR YANGI DEVICE YARATISH ==========
   const NEW_DEVICE_ID = crypto.randomUUID();
   const NEW_JTI = crypto.randomUUID();

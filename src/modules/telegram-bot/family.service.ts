@@ -16,6 +16,16 @@ export function phoneKey(raw: any): string {
   const k = d.length === 12 && d.startsWith('998') ? d.slice(3) : d.length === 9 ? d : '';
   return k;
 }
+/**
+ * Every chat that hears about a student: the family groups, and the private chats of the student
+ * and of their parents who signed in to the bot.
+ */
+const LINKED = `(SELECT center_id, chat_id, student_id FROM telegram_family_links
+  UNION SELECT c.center_id, c.chat_id, c.student_id FROM telegram_chats c
+   WHERE c.is_active = true AND COALESCE(c.chat_type, 'private') = 'private' AND c.student_id IS NOT NULL
+  UNION SELECT c.center_id, c.chat_id, ps.student_id FROM telegram_chats c JOIN parent_students ps ON ps.parent_id = c.parent_id
+   WHERE c.is_active = true AND COALESCE(c.chat_type, 'private') = 'private' AND c.parent_id IS NOT NULL)`;
+
 const dayLabel = (iso: string) => {
   const [, m, d] = iso.split('-').map(Number);
   return `${d}-${MONTHS[m - 1].toLowerCase()}`;
@@ -136,7 +146,7 @@ export class FamilyService extends SqlService implements OnModuleInit {
     return { success: true, child: { id: Number(s.id), name: name(s) }, children: await this.children(centerId, chatId) };
   }
 
-  private async passwordMatches(given: string, stored: string) {
+  async passwordMatches(given: string, stored: string) {
     if (!stored) return false;
     if (/^\$2[aby]\$/.test(stored)) {
       try {
@@ -220,7 +230,7 @@ export class FamilyService extends SqlService implements OnModuleInit {
   private async chatsOf(studentIds: number[]) {
     if (!studentIds.length) return [] as { center_id: number; chat_id: string; student_id: number }[];
     return this.q<{ center_id: number; chat_id: string; student_id: number }>(
-      `SELECT center_id, chat_id::text AS chat_id, student_id::int AS student_id FROM telegram_family_links WHERE student_id IN (:ids)`,
+      `SELECT DISTINCT center_id, chat_id::text AS chat_id, student_id::int AS student_id FROM ${LINKED} l WHERE student_id IN (:ids)`,
       { ids: studentIds },
     );
   }
@@ -231,9 +241,11 @@ export class FamilyService extends SqlService implements OnModuleInit {
   }
 
   /** Same text to every family chat of a student (payments use this). */
-  async toFamilies(centerId: number, studentId: number, text: string) {
+  async toFamilies(centerId: number, studentId: number, text: string, skipChatId?: number | string | null) {
     try {
-      const chats = (await this.chatsOf([studentId])).filter((c) => Number(c.center_id) === Number(centerId));
+      const chats = (await this.chatsOf([studentId])).filter(
+        (c) => Number(c.center_id) === Number(centerId) && !(skipChatId && String(skipChatId) === c.chat_id),
+      );
       for (const c of chats) await this.send(centerId, c.chat_id, text);
       return chats.length;
     } catch (e: any) {
@@ -413,7 +425,7 @@ export class FamilyService extends SqlService implements OnModuleInit {
         `SELECT l.center_id, l.chat_id::text AS chat_id, s.id::int AS student_id, s.first_name, s.last_name,
                 g.id AS group_id, g.name AS group_name, COALESCE(g.monthly_price, 0)::float AS price,
                 COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.student_id = s.id AND p.group_id = g.id AND p.month = :m AND p.year = :y AND p.status IN ('paid', 'partial')), 0)::float AS paid
-           FROM telegram_family_links l
+           FROM (SELECT DISTINCT center_id, chat_id, student_id FROM ${LINKED} x) l
            JOIN students s ON s.id = l.student_id
            JOIN group_students gs ON gs.student_id = s.id AND gs.left_date IS NULL AND gs.is_trial = false
            JOIN groups g ON g.id = gs.group_id AND g.closed_at IS NULL

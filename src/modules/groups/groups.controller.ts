@@ -42,7 +42,7 @@ export class GroupController {
 })
 @ApiResponse({
   status: 409,
-  description: 'Bunday nomli guruh allaqachon mavjud',
+  description: 'Validatsiya xatosi',
 })
 @ApiResponse({
   status: 404,
@@ -174,7 +174,7 @@ async create(@Body() createGroupDto: CreateGroupDto, @Req() req?: any) {
   })
   @ApiResponse({
     status: 409,
-    description: 'Bunday nomli guruh allaqachon mavjud',
+    description: 'Validatsiya xatosi',
   })
   async update(
     @Param('id', ParseIntPipe) id: number,

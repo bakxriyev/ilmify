@@ -78,14 +78,7 @@ export class GroupService implements OnModuleInit {
   ) {}
 
 async create(createGroupDto: CreateGroupDto, center_id?: number): Promise<GroupModel> {
-  // Guruh nomini tekshirish
-  const existingGroup = await this.groupModel.findOne({
-    where: { name: createGroupDto.name, ...(center_id ? { center_id } : {}), closed_at: null } as any,
-  });
-  if (existingGroup) {
-    throw new ConflictException('Bunday nomli guruh allaqachon mavjud');
-  }
-
+  // Group names may repeat (another teacher, another branch, a new term): groups are told apart by id.
   // Teacher tekshirish
   if (createGroupDto.teacher_id) {
     const teacher = await this.teacherModel.findByPk(createGroupDto.teacher_id);
@@ -304,16 +297,6 @@ async create(createGroupDto: CreateGroupDto, center_id?: number): Promise<GroupM
     const group = await this.groupModel.findByPk(id);
     if (!group) {
       throw new NotFoundException(`ID=${id} bo'lgan guruh topilmadi`);
-    }
-
-    // Guruh nomini tekshirish
-    if (updateGroupDto.name && updateGroupDto.name !== group.name) {
-      const existing = await this.groupModel.findOne({
-        where: { name: updateGroupDto.name, id: { [Op.ne]: id } },
-      });
-      if (existing) {
-        throw new ConflictException('Bunday nomli guruh allaqachon bor');
-      }
     }
 
     // Teacher tekshirish

@@ -143,12 +143,19 @@ export class PaymentController {
     return this.service.update(Number(id), dto, user);
   }
 
+  /** An administrator's correction: amount, type (cash/card/both/online), date, note. */
+  @Patch(':id/edit')
+  @ApiOperation({ summary: "To'lovni tuzatish (summa, tur, sana, izoh)" })
+  edit(@Param('id') id: string, @Body() body: any, @Req() req?: any) {
+    return this.service.edit(Number(id), body, req?.user);
+  }
+
   @Delete(':id')
   @ApiOperation({ summary: "Bitta to'lovni ID bo'yicha o'chirish" })
   @ApiParam({ name: 'id', required: true, description: "To'lov ID si - raqam kiriting (masalan: 22)", example: 22 })
-  remove(@Param('id') id: string, @Req() req?: any) {
+  remove(@Param('id') id: string, @Body() body: any, @Req() req?: any) {
     const user = req?.user;
-    return this.service.remove(Number(id), user);
+    return this.service.remove(Number(id), user, { reason: body?.reason, confirm: body?.confirm });
   }
 
   @SuperAdminOnly()

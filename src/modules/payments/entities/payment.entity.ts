@@ -68,6 +68,21 @@ export class PaymentModel extends Model {
   @Column({ type: DataType.DATE, allowNull: true })
   cancelled_at: Date;
 
+  @Column({ type: DataType.DATE, allowNull: true })
+  edited_at: Date;
+
+  @Column({ type: DataType.STRING(120), allowNull: true })
+  edited_by: string;
+
+  @Column({ type: DataType.INTEGER, allowNull: false, defaultValue: 0 })
+  edit_count: number;
+
+  @Column({ type: DataType.STRING(300), allowNull: true })
+  cancel_reason: string;
+
+  @Column({ type: DataType.STRING(120), allowNull: true })
+  cancelled_by: string;
+
   @BelongsTo(() => StudentModel)
   student: StudentModel;
 

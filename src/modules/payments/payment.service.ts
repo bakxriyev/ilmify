@@ -803,6 +803,67 @@ export class PaymentService {
     return result;
   }
 
+  /**
+   * An administrator's correction of a recorded payment: the amount, how it was paid (cash, card,
+   * both, online), the date, the note and the status. It is checked more strictly than `update`
+   * (which the pay flows use), stamped with who changed it and when, and written to the audit log
+   * with the old and the new values.
+   */
+  async edit(id: number, body: any, user?: any) {
+    const payment = await this.paymentModel.findByPk(id);
+    if (!payment) throw new NotFoundException("To'lov topilmadi");
+    if (payment.cancelled_at) throw new BadRequestException("Bekor qilingan to'lovni tahrirlab bo'lmaydi");
+    const amount = body?.amount !== undefined ? Number(body.amount) : Number(payment.amount);
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 100_000_000) throw new BadRequestException("Summa 1 dan 100 000 000 gacha bo'lsin");
+    const type = body?.payment_type !== undefined ? String(body.payment_type || '') : payment.payment_type || '';
+    const allowed = ['naqt', 'karta', 'click', 'payme', 'uzum', 'paynet', 'yarim_naqt_yarim_karta'];
+    if (type && !allowed.includes(type)) throw new BadRequestException("To'lov turi noto'g'ri");
+    const dto: any = { amount, payment_type: type || undefined };
+    if (type === 'yarim_naqt_yarim_karta') {
+      const cash = Number(body?.cash_amount ?? payment.cash_amount ?? 0);
+      const card = Number(body?.card_amount ?? payment.card_amount ?? 0);
+      if (!(cash > 0) || !(card > 0)) throw new BadRequestException('Naqd va karta summalarini kiriting');
+      if (Math.abs(cash + card - amount) > 0.5) throw new BadRequestException("Naqd va karta yig'indisi to'lov summasiga teng bo'lsin");
+      dto.cash_amount = cash;
+      dto.card_amount = card;
+    }
+    if (body?.note !== undefined) dto.note = String(body.note ?? '').trim().slice(0, 250);
+    if (body?.status !== undefined) {
+      if (![PaymentStatus.PAID, PaymentStatus.PARTIAL].includes(body.status)) throw new BadRequestException("Holat 'paid' yoki 'partial' bo'lsin");
+      dto.status = body.status;
+    }
+    if (body?.paid_at) {
+      const d = new Date(body.paid_at);
+      if (Number.isNaN(d.getTime()) || d.getTime() > Date.now() + 60_000) throw new BadRequestException("Sana noto'g'ri yoki kelajakda");
+      dto.paid_at = d.toISOString();
+    }
+    const before = {
+      amount: Number(payment.amount),
+      payment_type: payment.payment_type,
+      note: payment.note,
+      status: payment.status,
+      paid_at: payment.paid_at,
+    };
+    const by = String(user?.full_name || user?.name || [user?.first_name, user?.last_name].filter(Boolean).join(' ') || 'Administrator');
+    const updated = await this.update(id, dto, user);
+    await this.sequelize.query(`UPDATE payments SET edited_at = NOW(), edited_by = :by, edit_count = COALESCE(edit_count, 0) + 1 WHERE id = :id`, {
+      replacements: { by, id },
+    });
+    this.auditService.log({
+      admin_id: user?.id || user?.sub || 0,
+      admin_name: by,
+      action: 'update',
+      entity_type: 'payment',
+      entity_id: id,
+      entity_name: 'To\'lov tahrirlandi',
+      description: `To'lov tahrirlandi: ${before.amount} -> ${amount} so'm | ${before.payment_type || '-'} -> ${type || '-'} | Admin: ${by}`,
+      center_id: payment.center_id,
+      details: { before, after: { amount, payment_type: type, note: dto.note, status: dto.status, paid_at: dto.paid_at }, admin_name: by },
+    });
+    this.cacheService.del(`cache:${payment.center_id || 'global'}:/payments`);
+    return updated;
+  }
+
   async update(id: number, dto: UpdatePaymentDto, user?: any) {
     const payment = await this.paymentModel.findByPk(id, {
       include: [
@@ -922,7 +983,7 @@ export class PaymentService {
     return updatedPayment;
   }
 
-  async remove(id: number, user?: any) {
+  async remove(id: number, user?: any, why?: { reason?: string; confirm?: string }) {
     const payment = await this.paymentModel.findByPk(id, {
       include: [
         { model: StudentModel, attributes: ['id', 'first_name', 'last_name'] },
@@ -931,6 +992,11 @@ export class PaymentService {
     if (!payment) throw new NotFoundException('To\'lov topilmadi');
     // Cancelling twice would take the money off the balance twice.
     if (payment.cancelled_at) throw new BadRequestException("To'lov allaqachon bekor qilingan");
+    // Cancelling takes the money off the books: it needs a reason and a typed confirmation, checked here
+    // as well so no other client can skip the screen's prompts.
+    const reason = String(why?.reason ?? '').trim();
+    if (reason.length < 5) throw new BadRequestException("Bekor qilish sababini yozing (kamida 5 belgi)");
+    if (String(why?.confirm ?? '').trim().toUpperCase() !== 'BEKOR') throw new BadRequestException("Tasdiqlash uchun BEKOR so'zini yozing");
 
     const studentName = payment.student ? `${(payment.student as any).first_name} ${(payment.student as any).last_name}`.trim() : '';
     const monthLabel = monthNames[Number(payment.month) - 1] || payment.month;
@@ -940,7 +1006,7 @@ export class PaymentService {
 
     // Soft-delete and balance change in one transaction.
     await this.sequelize.transaction(async (transaction) => {
-      await payment.update({ cancelled_at: new Date() }, { transaction });
+      await payment.update({ cancelled_at: new Date(), cancel_reason: reason.slice(0, 300), cancelled_by: String(adminName).slice(0, 120) } as any, { transaction });
       if (payment.status === PaymentStatus.PAID || payment.status === PaymentStatus.PARTIAL) {
         await this.addToBalance(payment.center_id, -amount, transaction);
       }
@@ -963,10 +1029,11 @@ export class PaymentService {
       entity_type: 'payment',
       entity_id: id,
       entity_name: studentName,
-      description: `To'lov bekor qilindi: ${studentName} | ${amount} so'm | ${monthLabel} ${payment.year} | Admin: ${adminName}`,
+      description: `To'lov bekor qilindi: ${studentName} | ${amount} so'm | ${monthLabel} ${payment.year} | Sabab: ${reason} | Admin: ${adminName}`,
       center_id: payment.center_id,
       details: {
         student_name: studentName,
+        reason,
         amount,
         month: payment.month,
         year: payment.year,

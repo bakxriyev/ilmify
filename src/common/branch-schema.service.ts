@@ -130,6 +130,13 @@ CREATE TABLE IF NOT EXISTS payment_adjustments (
   UNIQUE (student_id, group_id, month, year)
 );
 CREATE INDEX IF NOT EXISTS payment_adjustments_center_month ON payment_adjustments (center_id, year, month);
+
+-- Who changed a payment and why it was cancelled (the audit log keeps the full history).
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS edited_at TIMESTAMPTZ;
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS edited_by VARCHAR(120);
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS edit_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS cancel_reason VARCHAR(300);
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS cancelled_by VARCHAR(120);
 `;
 
 export function fullBranchSql() {

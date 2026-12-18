@@ -1,5 +1,5 @@
 import { SuperAdminOnly } from '../../common/public.decorator';
-import { Controller, Get, Post, Body, Patch, Param, Delete, Query, Req, Res } from '@nestjs/common';
+import { Controller, Get, Post, Put, Body, Patch, Param, Delete, Query, Req, Res, ForbiddenException } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiQuery, ApiParam } from '@nestjs/swagger';
 import { Response } from 'express';
 import { PaymentService } from './payment.service';
@@ -169,6 +169,23 @@ export class PaymentController {
   @ApiOperation({ summary: 'Darsga kelmaganlik haqida bildirishnoma' })
   sendAbsenceNotification(@Body() dto: { student_id: number; lesson_date: string }) {
     return this.service.sendAbsenceNotification(dto.student_id, dto.lesson_date);
+  }
+
+  /** Sets (or, with due_amount null, removes) what a student owes for one month of a group. */
+  @Put('adjustments')
+  @ApiOperation({ summary: "Oy uchun qarz summasini qoʻlda belgilash" })
+  setAdjustment(@Body() body: any, @Req() req?: any) {
+    const u = req?.user || {};
+    const by = String(u.full_name || u.name || [u.first_name, u.last_name].filter(Boolean).join(' ') || 'Administrator');
+    return this.service.setAdjustment(req?.center_id, body, by);
+  }
+
+  /** Counts for the dashboard: this month's leavers, active and trial students, leads, debtors, payers. */
+  @Get('dashboard-summary')
+  dashboardSummary(@Req() req?: any) {
+    const kind = req?.user?.principal;
+    if (kind !== 'admin' && kind !== 'super_admin') throw new ForbiddenException('Faqat administrator uchun');
+    return this.service.dashboardSummary(req?.center_id);
   }
 
   @Get('debts/:studentId')

@@ -111,6 +111,25 @@ ALTER TABLE admin ADD COLUMN IF NOT EXISTS branch_id BIGINT REFERENCES center_br
 
 -- A student's own monthly price in a group (discounts, special deals). NULL = the group's price.
 ALTER TABLE group_students ADD COLUMN IF NOT EXISTS custom_price NUMERIC(12,2);
+
+-- What a student owes for one month of one group, set by hand (a discount, a forgiven month, a
+-- correction). It replaces the computed price for that month only; the group's price is unchanged.
+CREATE TABLE IF NOT EXISTS payment_adjustments (
+  id SERIAL PRIMARY KEY,
+  center_id INTEGER NOT NULL,
+  student_id BIGINT NOT NULL,
+  group_id BIGINT NOT NULL,
+  month SMALLINT NOT NULL,
+  year SMALLINT NOT NULL,
+  due_amount NUMERIC(12,2) NOT NULL,
+  base_amount NUMERIC(12,2),
+  reason VARCHAR(200),
+  created_by VARCHAR(120),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (student_id, group_id, month, year)
+);
+CREATE INDEX IF NOT EXISTS payment_adjustments_center_month ON payment_adjustments (center_id, year, month);
 `;
 
 export function fullBranchSql() {

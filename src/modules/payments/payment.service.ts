@@ -210,6 +210,107 @@ export class PaymentService {
     });
   }
 
+  /** The dashboard's money-and-people counts for the current month (branch-scoped like the rest). */
+  async dashboardSummary(center_id?: number) {
+    if (!center_id) throw new BadRequestException('Markaz tanlanmagan');
+    const branch = scopedBranchId() ?? null;
+    const now = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Tashkent' }));
+    const month = now.getMonth() + 1;
+    const year = now.getFullYear();
+    const one = async (sql: string) => {
+      const rows: any[] = await this.sequelize.query(sql, { replacements: { c: center_id, b: branch, m: month, y: year }, type: QueryTypes.SELECT });
+      return Number(rows[0]?.n) || 0;
+    };
+    const inBranch = `AND (:b::bigint IS NULL OR g.branch_id = :b::bigint)`;
+    const [active, trial, left, leads] = await Promise.all([
+      one(`SELECT COUNT(DISTINCT s.id) AS n FROM students s JOIN group_students gs ON gs.student_id = s.id AND gs.left_date IS NULL AND COALESCE(gs.is_trial, false) = false
+            JOIN groups g ON g.id = gs.group_id WHERE s.center_id = :c AND s."isActive" = true ${inBranch}`),
+      one(`SELECT COUNT(DISTINCT gs.student_id) AS n FROM group_students gs JOIN groups g ON g.id = gs.group_id
+            WHERE g.center_id = :c AND gs.is_trial = true AND gs.left_date IS NULL ${inBranch}`),
+      // Left a group this month and is in no group now.
+      one(`SELECT COUNT(DISTINCT gs.student_id) AS n FROM group_students gs JOIN groups g ON g.id = gs.group_id
+            WHERE g.center_id = :c AND COALESCE(gs.is_trial, false) = false AND gs.left_date IS NOT NULL
+              AND EXTRACT(MONTH FROM gs.left_date) = :m AND EXTRACT(YEAR FROM gs.left_date) = :y ${inBranch}
+              AND NOT EXISTS (SELECT 1 FROM group_students o WHERE o.student_id = gs.student_id AND o.left_date IS NULL)`),
+      one(`SELECT COUNT(*) AS n FROM leads l WHERE l.center_id = :c AND l.status IN ('new', 'contacted', 'interested', 'trial_registered')
+            AND (:b::bigint IS NULL OR l.branch_id IS NULL OR l.branch_id = :b::bigint)`),
+    ]);
+    const overview = await this.getStudentsOverview(month, year, center_id);
+    const debtors = new Set<number>();
+    const paid = new Set<number>();
+    const partial = new Set<number>();
+    for (const o of overview as any[]) {
+      const id = Number(o.student?.id);
+      if ((o.debt || 0) > 0) debtors.add(id);
+      if (o.status === PaymentStatus.PAID) paid.add(id);
+      else if (o.status === PaymentStatus.PARTIAL) partial.add(id);
+    }
+    // A student who owes for any group counts as a debtor, not as paid.
+    for (const id of debtors) paid.delete(id);
+    return {
+      month,
+      year,
+      active_students: active,
+      trial_students: trial,
+      left_this_month: left,
+      active_leads: leads,
+      debtors: debtors.size,
+      paid_students: paid.size,
+      partial_students: [...partial].filter((id) => debtors.has(id)).length,
+    };
+  }
+
+  /** Hand-set amounts due: (student-group) -> amount, for one month, or every month of one student. */
+  private async adjustmentsOf(by: { month: number; year: number; center_id?: number; group_id?: number } | { student_id: number }) {
+    const out = new Map<string, any>();
+    try {
+      const rows: any[] = await this.sequelize.query(
+        'student_id' in by
+          ? `SELECT * FROM payment_adjustments WHERE student_id = :student_id`
+          : `SELECT * FROM payment_adjustments WHERE month = :month AND year = :year
+               ${by.center_id ? 'AND center_id = :center_id' : ''} ${by.group_id ? 'AND group_id = :group_id' : ''}`,
+        { replacements: by as any, type: QueryTypes.SELECT },
+      );
+      for (const r of rows) out.set(`${r.student_id}-${r.group_id}-${r.month}-${r.year}`, r);
+    } catch {
+      /* the table is created on start-up; until then nothing is adjusted */
+    }
+    return out;
+  }
+
+  /** Sets, or with `due_amount` null removes, what a student owes for one month of a group. */
+  async setAdjustment(center_id: number, body: any, by?: string) {
+    const student_id = Number(body?.student_id);
+    const group_id = Number(body?.group_id);
+    const month = Number(body?.month);
+    const year = Number(body?.year);
+    if (!student_id || !group_id || month < 1 || month > 12 || year < 2020 || year > 2100) throw new BadRequestException('Oy, yil yoki guruh notoʻgʻri');
+    const st = await this.studentModel.findOne({ where: { id: student_id, center_id }, attributes: ['id'] });
+    if (!st) throw new NotFoundException('Oʻquvchi topilmadi');
+    const gr = await this.groupModel.findOne({ where: { id: group_id, center_id }, attributes: ['id'] });
+    if (!gr) throw new NotFoundException('Guruh topilmadi');
+    const raw = body?.due_amount;
+    if (raw === null || raw === '' || raw === undefined) {
+      await this.sequelize.query(`DELETE FROM payment_adjustments WHERE student_id = :student_id AND group_id = :group_id AND month = :month AND year = :year`, {
+        replacements: { student_id, group_id, month, year },
+      });
+      this.cacheService.del(`cache:${center_id}:/payments`);
+      return { removed: true };
+    }
+    const due = Number(raw);
+    if (!Number.isFinite(due) || due < 0 || due > 100_000_000) throw new BadRequestException('Summa 0 dan 100 000 000 gacha boʻlsin');
+    const reason = String(body?.reason ?? '').trim().slice(0, 200) || null;
+    await this.sequelize.query(
+      `INSERT INTO payment_adjustments (center_id, student_id, group_id, month, year, due_amount, base_amount, reason, created_by)
+       VALUES (:center_id, :student_id, :group_id, :month, :year, :due, :base, :reason, :by)
+       ON CONFLICT (student_id, group_id, month, year)
+       DO UPDATE SET due_amount = EXCLUDED.due_amount, reason = EXCLUDED.reason, created_by = EXCLUDED.created_by, updated_at = NOW()`,
+      { replacements: { center_id, student_id, group_id, month, year, due, base: Number(body?.base_amount) || null, reason, by: by || null } },
+    );
+    this.cacheService.del(`cache:${center_id}:/payments`);
+    return { removed: false, due_amount: due };
+  }
+
   async getStudentsOverview(month: number, year: number, center_id?: number) {
     const now = new Date();
     const currentMonthStart = new Date(now.getFullYear(), now.getMonth(), 1);
@@ -368,15 +469,17 @@ export class PaymentService {
 
     const result: any[] = [];
     const pending: Array<{ item: any; groupId: number; since: number }> = [];
+    const adjusted = await this.adjustmentsOf({ month, year, center_id });
     for (const [, entry] of studentMap) {
       const monthlyPrice = entry.group.monthly_price;
       const groupId = entry.relationGroupId;
+      const adj = adjusted.get(`${entry.student.id}-${groupId}-${month}-${year}`);
 
       const studentPayments = allPayments.filter(p => Number(p.student_id) === entry.student.id && Number(p.group_id) === groupId);
       const paidPayments = studentPayments.filter(p => p.status === PaymentStatus.PAID);
       const partialPayments = studentPayments.filter(p => p.status === PaymentStatus.PARTIAL);
       // A group with no lessons this month is not billed and not listed, unless money came in.
-      if (!(monthLessons.get(groupId)?.length) && paidPayments.length + partialPayments.length === 0) continue;
+      if (!(monthLessons.get(groupId)?.length) && paidPayments.length + partialPayments.length === 0 && !adj) continue;
       const totalPaidAmount = paidPayments.reduce((sum, p) => sum + Number(p.amount), 0) +
         partialPayments.reduce((sum, p) => sum + Number(p.amount), 0);
       const latestPayment = studentPayments.length > 0 ? studentPayments.reduce((latest, p) =>
@@ -385,10 +488,11 @@ export class PaymentService {
 
       const relation = relations.find(r => Number(r.student_id) === entry.student.id && Number(r.group_id) === groupId);
       const studentPrice = ownPrice(monthlyPrice, relation);
-      const effectivePrice = priceFor(studentPrice, groupId, relation);
+      const computedPrice = priceFor(studentPrice, groupId, relation);
+      const effectivePrice = adj ? Number(adj.due_amount) : computedPrice;
 
       let status = PaymentStatus.UNPAID;
-      if (totalPaidAmount >= effectivePrice && effectivePrice > 0) {
+      if (totalPaidAmount >= effectivePrice && (effectivePrice > 0 || adj)) {
         status = PaymentStatus.PAID;
       } else if (totalPaidAmount > 0) {
         status = PaymentStatus.PARTIAL;
@@ -416,6 +520,9 @@ export class PaymentService {
         year,
         monthly_price: studentPrice,
         effective_price: effectivePrice,
+        adjusted: !!adj,
+        computed_price: computedPrice,
+        adjust_reason: adj?.reason || null,
         paid_amount: totalPaidAmount,
         debt,
         overdue_lessons: overdueLessons,
@@ -622,8 +729,10 @@ export class PaymentService {
     for (const gs of groupStudents as any[]) {
       if (gs.custom_price !== null && gs.custom_price !== undefined) customPrices.set(Number(gs.student_id), gs.custom_price);
     }
+    const adjusted = await this.adjustmentsOf({ month: targetMonth, year: targetYear, group_id: groupId });
     const result = reportStudents.map((s) => {
       const monthlyPrice = ownPrice(groupMonthlyPrice, { custom_price: customPrices.get(Number(s.id)) });
+      const adj = adjusted.get(`${s.id}-${groupId}-${targetMonth}-${targetYear}`);
       const rowJoinDate = joinDateMap.get(Number(s.id));
       const rowLeftDate = leftDateMap.get(Number(s.id));
       const studentPayments = payments.filter(p => Number(p.student_id) === Number(s.id));
@@ -660,8 +769,11 @@ export class PaymentService {
         }
       }
 
+      const computedPrice = effectivePrice;
+      if (adj) effectivePrice = Number(adj.due_amount);
+
       let status = PaymentStatus.UNPAID;
-      if (paidAmount >= effectivePrice && effectivePrice > 0) status = PaymentStatus.PAID;
+      if (paidAmount >= effectivePrice && (effectivePrice > 0 || adj)) status = PaymentStatus.PAID;
       else if (paidAmount > 0) status = PaymentStatus.PARTIAL;
 
       const debt = Math.max(0, effectivePrice - paidAmount);
@@ -678,6 +790,8 @@ export class PaymentService {
         year: targetYear,
         monthly_price: monthlyPrice,
         effective_price: effectivePrice,
+        adjusted: !!adj,
+        computed_price: computedPrice,
         paid_amount: paidAmount,
         debt,
         overdue_days: status === PaymentStatus.PAID ? 0 : overdueDays,
@@ -1208,6 +1322,7 @@ export class PaymentService {
       include: [{ model: GroupModel, as: 'group', attributes: ['id', 'name', 'monthly_price'] }],
     });
 
+    const adjusted = await this.adjustmentsOf({ student_id: studentId });
     const groupIds = groupStudents.map(gs => Number(gs.group_id)).filter(Boolean);
     const lessonCountByGroupMonth = new Map<string, number>();
     if (groupIds.length > 0) {
@@ -1273,7 +1388,8 @@ export class PaymentService {
             )
           : null;
 
-        if (totalLessons === 0 && !payment) {
+        const adj = adjusted.get(`${studentId}-${groupId}-${month}-${year}`);
+        if (totalLessons === 0 && !payment && !adj) {
           currentDate = new Date(year, month, 1);
           continue;
         }
@@ -1304,10 +1420,14 @@ export class PaymentService {
         }
 
         const paymentType = payment?.payment_type || null;
+        // A hand-set amount replaces the computed one for this month.
+        const computedPrice = effectivePrice;
+        if (adj) effectivePrice = Number(adj.due_amount);
+        const mark = { due_amount: effectivePrice, computed_amount: computedPrice, adjusted: !!adj, adjust_reason: adj?.reason || null };
 
         if (payment) {
           const paidAmount = settledMonthPayments.reduce((sum, p) => sum + Number(p.amount), 0);
-          const isPaid = paidAmount >= effectivePrice && effectivePrice > 0;
+          const isPaid = paidAmount >= effectivePrice && (effectivePrice > 0 || !!adj);
           if (isPaid) {
             paidPayments.push({
               id: payment.id, month, year,
@@ -1315,6 +1435,7 @@ export class PaymentService {
               amount: paidAmount, status: 'paid',
               paid_at: payment.paid_at,
               payment_type: paymentType,
+              ...mark,
             });
           } else if (paidAmount > 0) {
             paidPayments.push({
@@ -1323,6 +1444,7 @@ export class PaymentService {
               amount: paidAmount, status: 'partial',
               paid_at: payment.paid_at,
               payment_type: paymentType,
+              ...mark,
             });
             if (effectivePrice > paidAmount) {
               debts.push({
@@ -1331,6 +1453,7 @@ export class PaymentService {
                 amount: effectivePrice - paidAmount,
                 full_amount: effectivePrice, paid_amount: paidAmount,
                 status: 'partial',
+                ...mark,
               });
             }
           } else {
@@ -1339,17 +1462,19 @@ export class PaymentService {
                 id: payment.id, month, year,
                 group_id: groupId, group_name: group.name,
                 amount: effectivePrice, status: payment.status || 'unpaid',
+                ...mark,
               });
             }
           }
         } else {
-          if (totalLessons > 0 && monthStart <= now && effectivePrice > 0) {
+          if ((totalLessons > 0 || adj) && monthStart <= now && effectivePrice > 0) {
             debts.push({
               month, year,
               group_id: groupId, group_name: group.name,
               amount: effectivePrice,
               status: 'unpaid',
               is_auto_generated: true,
+              ...mark,
             });
           }
         }
@@ -1405,6 +1530,37 @@ export class PaymentService {
       total_debt: debts.reduce((sum, d) => sum + (d.amount || 0), 0),
       paid_total: paidPayments.reduce((sum, p) => sum + (p.amount || 0), 0),
       student_groups: activeGroups,
+      // The student's groups with the group price and their own price (if any), for the finance card.
+      memberships: groupStudents
+        .map((gs) => {
+          const g = (gs as any).group;
+          if (!g) return null;
+          const groupPrice = Number(g.monthly_price) || 0;
+          return {
+            group_id: Number(g.id),
+            group_name: g.name,
+            group_price: groupPrice,
+            custom_price: (gs as any).custom_price !== null && (gs as any).custom_price !== undefined ? Number((gs as any).custom_price) : null,
+            monthly_price: ownPrice(groupPrice, gs as any),
+            joined_date: gs.joined_date,
+            left_date: gs.left_date || null,
+            active: !gs.left_date,
+          };
+        })
+        .filter(Boolean),
+      // Months whose amount due was set by hand, newest first.
+      adjustments: [...adjusted.values()]
+        .map((a: any) => ({
+          group_id: Number(a.group_id),
+          month: Number(a.month),
+          year: Number(a.year),
+          month_name: monthNames[Number(a.month) - 1],
+          due_amount: Number(a.due_amount),
+          reason: a.reason || null,
+          by: a.created_by || null,
+          at: a.updated_at,
+        }))
+        .sort((a, b) => b.year - a.year || b.month - a.month),
     };
   }
 

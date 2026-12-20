@@ -114,8 +114,17 @@ export class LeadFormController {
     // The same person pressing the button twice must not create two leads.
     if (!this.perPhone.allow(`${c.id}:${phone}`)) return { ok: true };
 
+    // Lead source (admin: Lid manbalari): the link's `source` is the source's code.
+    const code = String(body?.source ?? '').replace(/[^\w.-]/g, '').slice(0, 60);
+    let sourceId: number | null = null;
+    if (code) {
+      const rows: any[] = await this.db.query(
+        `SELECT id FROM lead_sources WHERE code = :s AND center_id = :c`,
+        { replacements: { s: code, c: c.id }, type: QueryTypes.SELECT },
+      );
+      if (rows[0]) sourceId = Number(rows[0].id);
+    }
     const [first, ...rest] = full.split(' ');
-    const source = String(body?.source ?? '').replace(/[^\w.-]/g, '').slice(0, 40);
     await this.leadModel.create({
       center_id: c.id,
       branch_id: branchId,
@@ -124,7 +133,8 @@ export class LeadFormController {
       phone_number: phone,
       comment: comment || null,
       courses: courseName,
-      source_platform: source ? `form:${source}` : 'form',
+      source_id: sourceId,
+      source_platform: code || 'form',
       status: LeadStatus.NEW,
     } as any);
     return { ok: true };

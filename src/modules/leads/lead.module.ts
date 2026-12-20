@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { SequelizeModule } from '@nestjs/sequelize';
 import { LeadController } from './lead.controller';
+import { LeadFormController } from './lead-form.controller';
 import { LeadService } from './lead.service';
 import { LeadModel } from './entities/lead.entity';
 import { LeadSourceModel } from '../lead-sources/entities/lead-source.entity';
@@ -14,7 +15,7 @@ import { EducationCenterModule } from '../education-centers/education-center.mod
     SequelizeModule.forFeature([LeadModel, LeadSourceModel, StudentModel, GroupStudentModel]),
     EducationCenterModule,
   ],
-  controllers: [LeadController],
+  controllers: [LeadController, LeadFormController],
   providers: [LeadService, LeadSourceService],
   exports: [LeadService],
 })

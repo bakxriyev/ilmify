@@ -3,6 +3,8 @@ import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { InjectConnection, InjectModel } from '@nestjs/sequelize';
 import { QueryTypes } from 'sequelize';
 import { Sequelize } from 'sequelize-typescript';
+import { readdirSync } from 'fs';
+import { join } from 'path';
 import { Public } from '../../common/public.decorator';
 import { LeadModel, LeadStatus } from './entities/lead.entity';
 
@@ -67,7 +69,17 @@ export class LeadFormController {
       `SELECT id, name FROM courses WHERE center_id = :c ORDER BY id ASC`,
       { replacements: { c: c.id }, type: QueryTypes.SELECT },
     );
-    return { name: c.name, logo: c.logo, branches, courses };
+    // This center's own photos: uploads/centers/slides/<center id>/ (none = no slider on the page).
+    let slides: string[] = [];
+    try {
+      slides = readdirSync(join(process.cwd(), 'uploads', 'centers', 'slides', String(c.id)))
+        .filter((f) => /\.(webp|jpe?g|png)$/i.test(f))
+        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+        .map((f) => `slides/${c.id}/${f}`);
+    } catch {
+      slides = [];
+    }
+    return { name: c.name, logo: c.logo, branches, courses, slides };
   }
 
   @Public()

@@ -28,4 +28,34 @@ export class AutoNotificationConfigModel extends Model<AutoNotificationConfigMod
 
   @Column({ type: DataType.STRING, allowNull: false, defaultValue: 'Asia/Tashkent' })
   timezone: string;
+
+  @Column({ type: DataType.INTEGER, allowNull: false, defaultValue: 1 })
+  due_day: number;
+
+  @Column({ type: DataType.INTEGER, allowNull: false, defaultValue: 1 })
+  days_before: number;
+
+  @Column({ type: DataType.INTEGER, allowNull: false, defaultValue: 1 })
+  repeat_days: number;
+
+  @Column({ type: DataType.TEXT, allowNull: true })
+  template_before: string;
+
+  @Column({ type: DataType.TEXT, allowNull: true })
+  template_due: string;
+
+  @Column({ type: DataType.BOOLEAN, allowNull: false, defaultValue: true })
+  to_student: boolean;
+
+  @Column({ type: DataType.BOOLEAN, allowNull: false, defaultValue: true })
+  to_parents: boolean;
+
+  @Column({ type: DataType.BOOLEAN, allowNull: false, defaultValue: true })
+  to_family: boolean;
+
+  @Column({ type: DataType.BOOLEAN, allowNull: false, defaultValue: true })
+  to_class: boolean;
+
+  @Column({ type: DataType.STRING(200), allowNull: true })
+  contact_phones: string;
 }

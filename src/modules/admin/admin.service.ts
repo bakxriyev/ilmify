@@ -4,6 +4,7 @@ import { InjectModel } from '@nestjs/sequelize';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
+import { rememberPassword } from '../../common/password-vault';
 import { AdminModel, AdminRole } from './model/admin.entity';
 import { EducationCenterModel } from '../education-centers/entities/education-center.entity';
 import { EducationCenterService } from '../education-centers/education-center.service';
@@ -128,6 +129,7 @@ export class AdminService {
       permissions: defaultPermissions,
       last_login: null,
     });
+    await rememberPassword(this.adminModel.sequelize, admin.id, createAdminDto.password);
 
     const { password, refresh_token, ...adminWithoutPassword } = admin.toJSON();
     return { ...adminWithoutPassword, permissions: this.parsePermissions(adminWithoutPassword.permissions) };
@@ -175,10 +177,14 @@ export class AdminService {
     const admin = await this.adminModel.findByPk(id);
     if (!admin) throw new NotFoundException('Admin topilmadi');
     if (admin.role !== AdminRole.ADMIN) throw new BadRequestException('Faoliyat ko\'rsatilmagan');
-    if (updateAdminDto.password) {
-      updateAdminDto.password = await bcrypt.hash(updateAdminDto.password, 10);
+    delete updateAdminDto.role;
+    delete updateAdminDto.center_id;
+    const plain = updateAdminDto.password;
+    if (plain) {
+      updateAdminDto.password = await bcrypt.hash(plain, 10);
     }
     await admin.update(updateAdminDto);
+    if (plain) await rememberPassword(this.adminModel.sequelize, id, plain);
     const { password, refresh_token, ...rest } = admin.toJSON();
     return { ...rest, permissions: this.parsePermissions((rest as any).permissions) };
   }
@@ -230,11 +236,13 @@ export class AdminService {
     }
 
     // Agar parol yangilanayotgan bo'lsa, hash qilish
-    if (updateAdminDto.password) {
-      updateAdminDto.password = await bcrypt.hash(updateAdminDto.password, 10);
+    const plain = updateAdminDto.password;
+    if (plain) {
+      updateAdminDto.password = await bcrypt.hash(plain, 10);
     }
 
     await admin.update(updateAdminDto);
+    if (plain) await rememberPassword(this.adminModel.sequelize, id, plain);
     
     // Parolni response'dan olib tashlash
     const { password, refresh_token, ...adminWithoutPassword } = admin.toJSON();
@@ -417,12 +425,13 @@ export class AdminService {
     );
     
     if (!isCurrentPasswordValid) {
-      throw new UnauthorizedException('Current password is incorrect');
+      throw new BadRequestException('Joriy parol noto‘g‘ri');
     }
 
     // Yangi parolni hash qilish va saqlash
     const hashedNewPassword = await bcrypt.hash(changePasswordDto.new_password, 10);
     await admin.update({ password: hashedNewPassword });
+    await rememberPassword(this.adminModel.sequelize, id, changePasswordDto.new_password);
 
     return { message: 'Password changed successfully' };
   }

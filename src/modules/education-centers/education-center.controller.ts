@@ -156,6 +156,34 @@ export class EducationCenterController {
   }
 
   @SuperAdminOnly()
+  @Get(':id/accounts')
+  @ApiOperation({ summary: 'Markaz hisoblari (parollari bilan)' })
+  accounts(@Param('id') id: string) {
+    return this.service.accounts(Number(id));
+  }
+
+  @SuperAdminOnly()
+  @Post(':id/accounts')
+  @ApiOperation({ summary: 'Markazga direktor yoki admin qo\'shish' })
+  addAccount(@Param('id') id: string, @Body() body: any) {
+    return this.service.saveAccount(Number(id), null, body);
+  }
+
+  @SuperAdminOnly()
+  @Patch(':id/accounts/:adminId')
+  @ApiOperation({ summary: 'Hisob ma\'lumotlari va parolini o\'zgartirish' })
+  saveAccount(@Param('id') id: string, @Param('adminId') adminId: string, @Body() body: any) {
+    return this.service.saveAccount(Number(id), Number(adminId), body);
+  }
+
+  @SuperAdminOnly()
+  @Post(':id/extend')
+  @ApiOperation({ summary: 'To\'lov kechiksa qo\'shimcha kun berish' })
+  extend(@Param('id') id: string, @Body('days') days: number) {
+    return this.service.extend(Number(id), Number(days));
+  }
+
+  @SuperAdminOnly()
   @Patch(':id/server-cost')
   @ApiOperation({ summary: 'Server xarajatini yangilash' })
   updateServerCost(@Param('id') id: string, @Body('cost') cost: number) {

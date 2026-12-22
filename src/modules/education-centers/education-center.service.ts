@@ -1,9 +1,11 @@
-import { Injectable, NotFoundException, ConflictException, ForbiddenException, OnModuleInit } from '@nestjs/common';
+import { Injectable, NotFoundException, ConflictException, ForbiddenException, BadRequestException, OnModuleInit } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { InjectModel } from '@nestjs/sequelize';
 import { EducationCenterModel } from './entities/education-center.entity';
 import { CenterBranchModel } from './entities/center-branch.entity';
 import { forgetBranches } from '../../common/branch-cache';
+import { purgeCenter } from './center-purge';
+import { readPasswords, rememberPassword } from '../../common/password-vault';
 import { TariffModel } from '../tariffs/entities/tariff.entity';
 import { TariffService } from '../tariffs/tariff.service';
 import { AdminModel } from '../admin/model/admin.entity';
@@ -20,6 +22,14 @@ import * as bcrypt from 'bcrypt';
 import { Op } from 'sequelize';
 
 import { FeaturesService } from '../features/features.service';
+export interface AccountInput {
+  full_name?: string;
+  phone_number?: string;
+  email?: string;
+  password?: string;
+  role?: 'director' | 'admin';
+}
+
 @Injectable()
 export class EducationCenterService implements OnModuleInit {
   constructor(
@@ -112,7 +122,7 @@ export class EducationCenterService implements OnModuleInit {
 
     if (dto.admin) {
       const hashed = await bcrypt.hash(dto.admin.password, 10);
-      await this.adminModel.create({
+      const director = await this.adminModel.create({
         full_name: `${dto.admin.first_name} ${dto.admin.last_name}`,
         email: dto.admin.email,
         phone_number: dto.admin.phone_number,
@@ -120,6 +130,7 @@ export class EducationCenterService implements OnModuleInit {
         role: 'director',
         center_id: center.id,
       });
+      await rememberPassword(this.adminModel.sequelize, director.id, dto.admin.password);
     }
 
     return this.findOne(center.id);
@@ -175,6 +186,7 @@ export class EducationCenterService implements OnModuleInit {
         if (dto.director_email) directorUpdate.email = dto.director_email;
         if (dto.director_phone) directorUpdate.phone_number = dto.director_phone;
         await director.update(directorUpdate);
+        if (dto.director_password) await rememberPassword(this.adminModel.sequelize, director.id, dto.director_password);
       }
     }
 
@@ -240,38 +252,100 @@ export class EducationCenterService implements OnModuleInit {
   }
 
   async remove(id: number) {
-    const center = await this.findOne(id);
+    await this.findOne(id);
+    // All or nothing: a failure leaves the center exactly as it was.
+    await this.centerModel.sequelize.transaction((t) => purgeCenter(this.centerModel.sequelize, id, t));
+    forgetBranches(id);
+    return { message: 'Markaz va unga bog\'liq barcha ma\'lumotlar o\'chirildi' };
+  }
 
-    // Guruhlar bo'yicha chat xabarlari statuslarini o'chirish
-    const groupIds = await this.groupModel.findAll({
-      where: { center_id: id },
-      attributes: ['id'],
-    }).then(rows => rows.map(r => r.id));
+  /** Extra days for a center that pays late: the term moves on and the center is opened again. */
+  async extend(id: number, days: number) {
+    if (!Number.isInteger(days) || days < 1 || days > 365) {
+      throw new BadRequestException('Kunlar soni 1 dan 365 gacha butun son bo\'lsin');
+    }
+    const center = await this.centerModel.findByPk(id);
+    if (!center) throw new NotFoundException('Markaz topilmadi');
+    const field = center.tariff_ends_at ? 'tariff_ends_at' : center.trial_ends_at ? 'trial_ends_at' : null;
+    if (!field) throw new BadRequestException('Bu markazda muddat belgilanmagan, avval tarif tanlang');
+    // An expired term is counted from today, a running one from its end.
+    const ends = new Date(Math.max(new Date(center[field]).getTime(), Date.now()));
+    ends.setDate(ends.getDate() + days);
+    await center.update({ [field]: ends, is_active: true });
+    return this.findOne(id);
+  }
 
-    if (groupIds.length > 0) {
-      const roomIds = await this.chatRoomModel.findAll({
-        where: { group_id: groupIds },
-        attributes: ['id'],
-      }).then(rows => rows.map(r => r.id));
+  /* ------------------------------------------------------ the center's accounts */
 
-      if (roomIds.length > 0) {
-        await this.messageStatusModel.destroy({ where: { message_id: { [Op.in]: (await this.chatMessageModel.findAll({ where: { room_id: roomIds }, attributes: ['id'] })).map(r => r.id) } } });
-        await this.chatMessageModel.destroy({ where: { room_id: roomIds } });
-        await this.chatRoomModel.destroy({ where: { id: roomIds } });
-      }
+  /** Every sign-in of a center with its password (when a readable copy exists). Super admin only. */
+  async accounts(centerId: number) {
+    await this.findOne(centerId);
+    const rows = await this.adminModel.findAll({ where: { center_id: centerId }, order: [['id', 'ASC']] });
+    const passwords = await readPasswords(this.adminModel.sequelize, rows.map((a) => Number(a.id)));
+    return rows
+      .map((a) => ({
+        id: Number(a.id),
+        full_name: a.full_name,
+        phone_number: a.phone_number,
+        email: a.email || '',
+        // Old director accounts have the role "admin" and no permission list.
+        role: a.role === 'admin' && a.permissions ? 'admin' : 'director',
+        password: passwords.get(Number(a.id)) ?? null,
+      }))
+      .sort((a, b) => Number(b.role === 'director') - Number(a.role === 'director') || a.id - b.id);
+  }
+
+  async saveAccount(centerId: number, adminId: number | null, dto: AccountInput) {
+    await this.findOne(centerId);
+    let account: AdminModel | null = null;
+    if (adminId) {
+      account = await this.adminModel.findOne({ where: { id: adminId, center_id: centerId } });
+      if (!account) throw new NotFoundException('Hisob topilmadi');
     }
 
-    await Promise.all([
-      this.adminModel.destroy({ where: { center_id: id } }),
-      this.studentModel.destroy({ where: { center_id: id } }),
-      this.teacherModel.destroy({ where: { center_id: id } }),
-      this.parentModel.destroy({ where: { center_id: id } }),
-      this.groupModel.destroy({ where: { center_id: id } }),
-      this.branchModel.destroy({ where: { center_id: id } }),
-    ]);
+    const data: any = {};
+    if (dto.full_name !== undefined || !account) {
+      data.full_name = String(dto.full_name || '').trim();
+      if (!data.full_name) throw new BadRequestException('Ism familiyani kiriting');
+    }
+    if (dto.email !== undefined) data.email = String(dto.email).trim();
+    if (dto.phone_number !== undefined || !account) {
+      let digits = String(dto.phone_number || '').replace(/\D/g, '');
+      if (digits.length === 9) digits = `998${digits}`;
+      if (digits.length < 9 || digits.length > 15) throw new BadRequestException('Telefon raqamni toʻliq kiriting');
+      const changed = !account || digits !== String(account.phone_number).replace(/\D/g, '');
+      if (changed) {
+        // The number is the sign-in name, so two accounts may not share it.
+        const [taken] = await this.adminModel.sequelize.query(
+          `SELECT 1 FROM admin WHERE regexp_replace(phone_number, '\\D', '', 'g') = :digits AND id <> :id LIMIT 1`,
+          { replacements: { digits, id: adminId || 0 } },
+        );
+        if ((taken as unknown[]).length) throw new ConflictException('Bu telefon raqam boshqa hisobda band');
+        data.phone_number = `+${digits}`;
+      }
+    }
+    const password = dto.password ? String(dto.password) : '';
+    if (!account && !password) throw new BadRequestException('Parolni kiriting');
+    if (password) {
+      if (password.length < 6) throw new BadRequestException('Parol kamida 6 belgi boʻlsin');
+      data.password = await bcrypt.hash(password, 10);
+    }
 
-    await center.destroy();
-    return { message: 'Markaz va unga bog\'liq barcha ma\'lumotlar o\'chirildi' };
+    if (account) {
+      await account.update(data);
+    } else {
+      const director = dto.role !== 'admin';
+      account = await this.adminModel.create({
+        email: '',
+        ...data,
+        center_id: centerId,
+        role: director ? 'director' : 'admin',
+        // A new admin sees nothing until the director ticks the sections.
+        permissions: director ? null : JSON.stringify({ dashboard: false }),
+      });
+    }
+    if (password) await rememberPassword(this.adminModel.sequelize, account.id, password);
+    return this.accounts(centerId);
   }
 
   async getStats() {

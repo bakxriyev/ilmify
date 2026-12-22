@@ -14,6 +14,7 @@ import {
   UploadedFile,
   Request,
   UnauthorizedException,
+  ForbiddenException,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { multerOptions } from '../../config/multer.config';
@@ -44,6 +45,28 @@ export class AdminController {
     throw new UnauthorizedException('Noto\'g\'ri token');
   }
 
+  /**
+   * The generic /admin/:id routes. The super admin reaches anyone; everybody reaches themself; a
+   * director also reaches the other accounts of their own center. Nobody else.
+   */
+  private async allow(req: any, id: number) {
+    if (req.user?.principal === 'super_admin') return;
+    if (req.user?.principal !== 'admin') throw new ForbiddenException('Ruxsat yoʻq');
+    if (Number(req.user.id) === id) return;
+    const me = await this.directorOrFail(req);
+    const target = await this.adminService.findOne(id);
+    if (target.role === 'super_admin' || Number(target.center_id) !== Number(me.center_id)) {
+      throw new ForbiddenException('Ruxsat yoʻq');
+    }
+  }
+
+  private async directorOrFail(req: any) {
+    const me = await this.adminService.findOne(Number(req.user?.id));
+    // Old director accounts have the role "admin" and no permission list.
+    if (me.role !== 'director' && !(me.role === 'admin' && !me.permissions)) throw new ForbiddenException('Ruxsat yoʻq');
+    return me;
+  }
+
   // POST /admin/login/phone - Phone number va password orqali login
   @ApiOperation({ summary: 'Login with phone number and password' })
   @Public()
@@ -70,7 +93,12 @@ export class AdminController {
   // POST /admin - Yangi admin yaratish
   @ApiOperation({ summary: 'Create new admin' })
   @Post()
-  create(@Body() createAdminDto: CreateAdminDto) {
+  async create(@Body() createAdminDto: CreateAdminDto, @Request() req) {
+    if (req.user?.principal !== 'super_admin') {
+      const me = await this.directorOrFail(req);
+      createAdminDto.role = 'admin' as any;
+      createAdminDto.center_id = Number(me.center_id);
+    }
     return this.adminService.create(createAdminDto);
   }
 
@@ -78,8 +106,10 @@ export class AdminController {
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Get all admins' })
   @Get()
-  findAll() {
-    return this.adminService.findAll();
+  async findAll(@Request() req) {
+    const all = await this.adminService.findAll();
+    if (req.user?.principal === 'super_admin') return all;
+    return all.filter((a) => req.center_id && Number(a.center_id) === Number(req.center_id));
   }
 
   // GET /admin/count - Adminlar soni
@@ -115,6 +145,7 @@ export class AdminController {
   @ApiOperation({ summary: 'Create new admin for center (director only)' })
   @Post('directors/admins')
   async createCenterAdmin(@Body() dto: CreateAdminDto, @Request() req) {
+    await this.directorOrFail(req);
     const user = this.getCurrentUser(req);
     onlyDirectorAssignsBranch(user, dto);
     return this.adminService.createCenterAdmin(dto, user.center_id);
@@ -136,6 +167,7 @@ export class AdminController {
   @ApiOperation({ summary: 'Update admin (director only)' })
   @Patch('directors/admins/:id')
   async updateCenterAdmin(@Param('id', ParseIntPipe) id: number, @Body() dto: UpdateAdminDto, @Request() req) {
+    await this.directorOrFail(req);
     const user = this.getCurrentUser(req);
     const admin = await this.adminService.findOne(id);
     if (admin.center_id !== user.center_id) throw new UnauthorizedException('Siz faqat o\'z markazingiz adminlarini tahrirlay olasiz');
@@ -148,6 +180,7 @@ export class AdminController {
   @ApiOperation({ summary: 'Update admin permissions (director only)' })
   @Patch('directors/admins/:id/permissions')
   async updateAdminPermissions(@Param('id', ParseIntPipe) id: number, @Body() dto: UpdatePermissionsDto, @Request() req) {
+    await this.directorOrFail(req);
     const user = this.getCurrentUser(req);
     const admin = await this.adminService.findOne(id);
     if (admin.center_id !== user.center_id) throw new UnauthorizedException('Siz faqat o\'z markazingiz adminlarining ruxsatlarini o\'zgartira olasiz');
@@ -159,6 +192,7 @@ export class AdminController {
   @ApiOperation({ summary: 'Delete admin (director only)' })
   @Delete('directors/admins/:id')
   async deleteCenterAdmin(@Param('id', ParseIntPipe) id: number, @Request() req) {
+    await this.directorOrFail(req);
     const user = this.getCurrentUser(req);
     const admin = await this.adminService.findOne(id);
     if (admin.center_id !== user.center_id) throw new UnauthorizedException('Siz faqat o\'z markazingiz adminlarini o\'chira olasiz');
@@ -177,7 +211,8 @@ export class AdminController {
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Get admin by ID' })
   @Get(':id')
-  findOne(@Param('id', ParseIntPipe) id: number) {
+  async findOne(@Param('id', ParseIntPipe) id: number, @Request() req) {
+    await this.allow(req, id);
     return this.adminService.findOne(id);
   }
 
@@ -191,7 +226,9 @@ export class AdminController {
   async uploadPhoto(
     @Param('id', ParseIntPipe) id: number,
     @UploadedFile() file: Express.Multer.File,
+    @Request() req,
   ) {
+    await this.allow(req, id);
     return this.adminService.update(id, { photo: file.filename } as any);
   }
 
@@ -199,23 +236,34 @@ export class AdminController {
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Update admin' })
   @Patch(':id')
-  update(
+  async update(
     @Param('id', ParseIntPipe) id: number,
     @Body() updateAdminDto: UpdateAdminDto,
+    @Request() req,
   ) {
-    // Branch assignment goes through /admin/directors/admins/:id only.
-    delete (updateAdminDto as any).branch_id;
-    return this.adminService.update(id, updateAdminDto);
+    await this.allow(req, id);
+    // Only personal details here: role, center, permissions and branch have their own routes.
+    let dto: any = updateAdminDto;
+    if (req.user?.principal !== 'super_admin') {
+      dto = {};
+      for (const k of ['full_name', 'email', 'phone_number', 'password'] as const) {
+        if (updateAdminDto[k] !== undefined) dto[k] = updateAdminDto[k];
+      }
+    }
+    delete dto.branch_id;
+    return this.adminService.update(id, dto);
   }
 
   // PATCH /admin/:id/change-password - Parolni o'zgartirish
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Change password' })
   @Patch(':id/change-password')
-  changePassword(
+  async changePassword(
     @Param('id', ParseIntPipe) id: number,
     @Body() changePasswordDto: ChangePasswordDto,
+    @Request() req,
   ) {
+    await this.allow(req, id);
     return this.adminService.changePassword(id, changePasswordDto);
   }
 
@@ -224,7 +272,8 @@ export class AdminController {
   @ApiOperation({ summary: 'Logout admin' })
 
   @Post(':id/logout')
-  logout(@Param('id', ParseIntPipe) id: number) {
+  async logout(@Param('id', ParseIntPipe) id: number, @Request() req) {
+    await this.allow(req, id);
     return this.adminService.logout(id);
   }
 
@@ -232,7 +281,8 @@ export class AdminController {
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Delete admin' })
   @Delete(':id')
-  remove(@Param('id', ParseIntPipe) id: number) {
+  async remove(@Param('id', ParseIntPipe) id: number, @Request() req) {
+    await this.allow(req, id);
     return this.adminService.remove(id);
   }
 }

@@ -136,7 +136,7 @@ export class AutoNotificationService extends SqlService implements OnModuleInit 
 
   /* ------------------------------------------------------------ who owes */
 
-  private async contacts(centerId: number, own?: string) {
+  async contacts(centerId: number, own?: string) {
     const c = await this.one(`SELECT name, phone FROM education_centers WHERE id = :c`, { c: centerId });
     let phones = String(own || '').trim();
     if (!phones) {

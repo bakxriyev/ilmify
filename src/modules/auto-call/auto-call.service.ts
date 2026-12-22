@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { InjectConnection } from '@nestjs/sequelize';
 import { Sequelize } from 'sequelize-typescript';
@@ -253,6 +253,108 @@ export class AutoCallService extends SqlService implements OnModuleInit {
     return { total: list.length, targets: list.map(({ chat_id: _chat, username: _user, ...t }) => t) };
   }
 
+  /* ------------------------------------------------------------ one person */
+
+  /**
+   * The student and their parents, one entry per phone number. The admin picks among these; a
+   * number is never taken from the request. No bot connection is needed: Telegram finds by phone.
+   */
+  async person(centerId: number, studentId: number) {
+    const st = await this.one(
+      `SELECT id, first_name, last_name, phone_number FROM students WHERE id = :id AND center_id = :c`,
+      { id: studentId, c: centerId },
+    );
+    if (!st) throw new NotFoundException('Oʻquvchi topilmadi');
+    const studentName = `${st.first_name || ''} ${st.last_name || ''}`.trim();
+    const parents = await this.q(
+      `SELECT p.id, TRIM(CONCAT_WS(' ', p.first_name, p.last_name)) AS name, p.phone_number, p.phone_number2
+         FROM parent_students ps JOIN parents p ON p.id = ps.parent_id WHERE ps.student_id = :id ORDER BY p.id`,
+      { id: studentId },
+    );
+    const chats = await this.q(
+      `SELECT student_id, parent_id, chat_id::text AS chat_id, username FROM telegram_chats
+        WHERE center_id = :c AND is_active = true AND COALESCE(chat_type, 'private') = 'private'
+          AND (student_id = :id OR parent_id IN (SELECT parent_id FROM parent_students WHERE student_id = :id))`,
+      { c: centerId, id: studentId },
+    );
+
+    const settings = await this.settings(centerId);
+    const config = await this.reminders.getConfig(centerId);
+    const debtor = (await this.reminders.debtors(config)).find((d) => d.student_id === Number(st.id));
+    const { center, phones } = await this.reminders.contacts(centerId, config.contact_phones);
+    const text = (kind: 'student' | 'parent') => {
+      const kimga = kind === 'parent' ? 'ota-ona' : studentName;
+      if (!debtor) {
+        const admin = /\d/.test(phones) ? phones : ''; // the fallback words are not a number
+        return `Hurmatli ${kimga}. ${center} oʻquv markazidan qoʻngʻiroq qilyapmiz. ${studentName} boʻyicha.${admin ? ` Iltimos, administrator bilan bogʻlaning: ${admin}.` : ' Iltimos, markazga bogʻlaning.'}`;
+      }
+      return this.say(settings.template, {
+        ...debtor.vars,
+        summa: String(Math.round(debtor.amount)),
+        kimga,
+        holat: debtor.days > 0 ? `${debtor.days} kun kechikdi` : debtor.days === 0 ? 'kuni bugun' : `muddati ${debtor.vars.qachon}`,
+      });
+    };
+
+    const people: Array<{ key: string; kind: 'student' | 'parent'; name: string; phone: string; message: string; chat_id?: string; username?: string }> = [];
+    if (st.phone_number) {
+      const chat = chats.find((x) => Number(x.student_id) === Number(st.id));
+      people.push({ key: 'student', kind: 'student', name: studentName, phone: st.phone_number, message: text('student'), chat_id: chat?.chat_id, username: chat?.username });
+    }
+    for (const p of parents) {
+      const numbers = [p.phone_number, p.phone_number2].filter(Boolean);
+      // With two numbers the bot chat may belong to either, so it is only used when there is one.
+      const chat = numbers.length === 1 ? chats.find((x) => Number(x.parent_id) === Number(p.id)) : undefined;
+      numbers.forEach((phone, i) =>
+        people.push({ key: `parent:${p.id}:${i}`, kind: 'parent', name: p.name || 'Ota-ona', phone, message: text('parent'), chat_id: chat?.chat_id, username: chat?.username }),
+      );
+    }
+    return {
+      student_id: Number(st.id),
+      student_name: studentName,
+      connected: (await this.account(centerId)).connected,
+      people,
+    };
+  }
+
+  async callOne(centerId: number, body: any) {
+    if (!this.daytime()) throw new BadRequestException(`Qoʻngʻiroqlar faqat ${FIRST_HOUR}:00 – ${LAST_HOUR}:00 oraligʻida qilinadi`);
+    if (!(await this.account(centerId)).connected) throw new BadRequestException('Avval Telegram akkauntni ulang');
+    if (this.active.has(centerId)) throw new BadRequestException('Hozir qoʻngʻiroq ketmoqda, tugashini kuting yoki toʻxtating');
+    this.active.add(centerId);
+    try {
+      const found = await this.person(centerId, int(body?.student_id, 'student_id', 1));
+      const target = found.people.find((p) => p.key === String(body?.key || ''));
+      if (!target) throw new BadRequestException('Kimga qoʻngʻiroq qilishni tanlang');
+      const message = String(body?.message ?? target.message).replace(/<[^>]*>/g, '').trim().slice(0, 700);
+      if (!message) throw new BadRequestException('Aytiladigan matnni yozing');
+      const s = await this.settings(centerId);
+      if (Number(s.daily_limit) <= (await this.usedToday(centerId))) throw new BadRequestException('Bugungi qoʻngʻiroqlar chegarasiga yetildi');
+      const job = await this.one(`INSERT INTO auto_call_jobs (center_id, source, note) VALUES (:c, 'manual', NULL) RETURNING id`, { c: centerId });
+      await this.exec(
+        `INSERT INTO auto_call_items (job_id, center_id, student_id, student_name, kind, person_name, chat_id, username, phone, message)
+         VALUES (:j, :c, :sid, :sname, :kind, :name, :chat, :username, :phone, :message)`,
+        {
+          j: job.id,
+          c: centerId,
+          sid: found.student_id,
+          sname: found.student_name,
+          kind: target.kind,
+          name: target.name,
+          chat: target.chat_id || null,
+          username: target.username || '',
+          phone: target.phone,
+          message,
+        },
+      );
+      void this.work(centerId, Number(job.id), s).catch((e) => this.log.error(`job ${job.id}: ${e?.message || e}`));
+      return { job_id: Number(job.id) };
+    } catch (e) {
+      this.active.delete(centerId);
+      throw e;
+    }
+  }
+
   /* ------------------------------------------------------------ queue */
 
   private async usedToday(centerId: number) {
@@ -339,7 +441,7 @@ export class AutoCallService extends SqlService implements OnModuleInit {
               ...this.credentials(account),
               voice: s.voice,
               text: item.message,
-              person: { chat_id: String(item.chat_id), username: item.username, phone: item.phone, name: item.person_name },
+              person: { chat_id: String(item.chat_id || 0), username: item.username, phone: item.phone, name: item.person_name },
             },
             280_000,
           );
@@ -354,6 +456,9 @@ export class AutoCallService extends SqlService implements OnModuleInit {
         });
         // Going on after these would fail every time, or get the account banned.
         if (['flood', 'signed_out', 'unavailable'].includes(result.status)) return finish('stopped', result.detail);
+        // The pause spaces out dialling; after the last one there is nothing to wait for.
+        const more = await this.one(`SELECT 1 AS ok FROM auto_call_items WHERE job_id = :j AND status = 'queued' LIMIT 1`, { j: jobId });
+        if (!more) return;
         await new Promise((r) => setTimeout(r, PAUSE_MS));
       }
     };

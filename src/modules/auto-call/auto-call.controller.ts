@@ -51,6 +51,17 @@ export class AutoCallController {
     return this.service.stop(this.service.assertAdmin(req));
   }
 
+  /** Who can be rung for one student, with the text each of them would hear. */
+  @Get('person/:studentId')
+  person(@Req() req: any, @Param('studentId') studentId: string) {
+    return this.service.person(this.service.assertAdmin(req), Number(studentId) || 0);
+  }
+
+  @Post('call')
+  callOne(@Req() req: any, @Body() body: any) {
+    return this.service.callOne(this.service.assertAdmin(req), body);
+  }
+
   @Get('jobs')
   jobs(@Req() req: any) {
     return this.service.jobs(this.service.assertAdmin(req));

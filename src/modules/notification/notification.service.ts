@@ -289,6 +289,15 @@ export class NotificationService {
     return { data: rows, total: count, page, limit, total_pages: Math.ceil(count / limit) };
   }
 
+  /**
+   * "Contact the admin" requests are addressed to an administrator's id. Students, parents and
+   * teachers number their ids separately, so the same number must not show them to anyone else.
+   */
+  private adminOnly(where: any, role?: string) {
+    if (role === 'admin') return;
+    where[Op.and] = [{ sender_type: { [Op.or]: [null, { [Op.ne]: 'telegram' }] } }];
+  }
+
   async findUserNotifications(userId: number, role?: string, page = 1, limit = 20) {
     const where: any = {
       [Op.or]: [
@@ -300,6 +309,7 @@ export class NotificationService {
 
     if (role === 'student') where.student_id = userId;
     if (role === 'teacher') where.teacher_id = userId;
+    this.adminOnly(where, role);
 
     const offset = (page - 1) * limit;
     const { count, rows } = await this.notificationModel.findAndCountAll({
@@ -321,6 +331,7 @@ export class NotificationService {
     };
     if (role === 'student') where.student_id = userId;
     if (role === 'teacher') where.teacher_id = userId;
+    this.adminOnly(where, role);
     return this.notificationModel.count({ where });
   }
 
@@ -341,6 +352,7 @@ export class NotificationService {
     };
     if (role === 'student') where.student_id = userId;
     if (role === 'teacher') where.teacher_id = userId;
+    this.adminOnly(where, role);
     await this.notificationModel.update({ is_read: true }, { where });
     return { success: true };
   }

@@ -119,6 +119,7 @@ import { HomeworkModule } from './modules/homework/homework.module';
 import { LmsModule } from './modules/lms/lms.module';
 import { MockModule } from './modules/mock/mock.module';
 import { IntakeModule } from './modules/intake/intake.module';
+import { AutoCallModule } from './modules/auto-call/auto-call.module';
 /**
  * Cron jobs (payment reminders, SMS, auto-notifications...) must run in ONE process only,
  * or every copy of the backend sends the same SMS. CRON_ENABLED=true/false decides explicitly;
@@ -222,7 +223,9 @@ function runsCronJobs(): boolean {
     EducationCenterModule,
     TelegramModule,
     TelegramBotModule,
-    AutoNotificationModule,
+    AutoNotificationModule,
+
+    AutoCallModule,
     SmsModule,
     CenterApplicationsModule,
     AuditModule,

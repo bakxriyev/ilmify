@@ -8,6 +8,14 @@ import { BotRuntimeService } from './bot-runtime.service';
 const esc = (s: any) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const fullName = (a: any, b: any) => [a, b].filter(Boolean).join(' ').trim();
 
+/** Placeholders that carry the recipient's own sign-in details. */
+const CREDENTIALS = /\{(login|parol)\}/i;
+/** The account a chat is signed in to; login and password must come from the same one. */
+const ACCOUNT = (col: string) => `CASE WHEN tc.student_id IS NOT NULL THEN s.${col} WHEN tc.teacher_id IS NOT NULL THEN t.${col} WHEN tc.parent_id IS NOT NULL THEN p.${col} END`;
+/** A hashed password cannot be read back, so it cannot be sent. */
+const sendable = (r: any) => !!r?.login && !!r?.password && !/^\$2[aby]\$/.test(String(r.password));
+const webLink = () => (process.env.STUDENT_WEB_URL || 'https://www.ilmify-edu.uz').replace(/\/+$/, '');
+
 /** The admin panel's side of the center's Telegram bot: connecting it, the chats, and group links. */
 @Injectable()
 export class TelegramAdminService extends SqlService {
@@ -133,7 +141,7 @@ export class TelegramAdminService extends SqlService {
         WHERE (:t = '' OR COALESCE(c.chat_type, 'private') = :t)
           AND (:s = '' OR LOWER(CONCAT_WS(' ', c.title, c.first_name, c.last_name, c.username, s.first_name, s.last_name, s.phone_number, p.first_name, p.last_name, p.phone_number, t.first_name, t.last_name, t.phone_number)) LIKE :like)
         ORDER BY COALESCE(m.created_at, c.last_message_at, c.created_at) DESC NULLS LAST
-        LIMIT 300`,
+        LIMIT 5000`,
       { c: centerId, t: type === 'private' || type === 'group' ? type : '', s, like: `%${s}%` },
     );
     return rows.map((r) => {
@@ -185,7 +193,9 @@ export class TelegramAdminService extends SqlService {
 
   async send(centerId: number, chatId: string, body: any, req: any) {
     const c = await this.chatOf(centerId, chatId);
-    const text = String(body?.text || '').trim();
+    const raw = String(body?.text || '').trim();
+    // A template picked in the conversation carries the same placeholders as a broadcast.
+    const text = /\{(ism|familiya|markaz|login|parol|havola)\}/i.test(raw) ? await this.personal(centerId, c, raw) : raw;
     if (!text) throw new BadRequestException('Xabar boʻsh');
     if (text.length > 4000) throw new BadRequestException('Xabar juda uzun (4000 belgigacha)');
     const u = req?.user || {};
@@ -200,6 +210,84 @@ export class TelegramAdminService extends SqlService {
       { c: centerId, id: chatId },
     );
     return { id: Number(m?.id), from_bot: true, text: m?.text || text, type: 'text', file_name: null, has_file: false, sender, at: m?.created_at || new Date() };
+  }
+
+  /** Values must already be escaped when the result is sent as HTML. */
+  private fill(text: string, v: { first: string; last: string; center: string; login: string; password: string }) {
+    return text
+      .replace(/\{ism\}/gi, () => v.first)
+      .replace(/\{familiya\}/gi, () => v.last)
+      .replace(/\{markaz\}/gi, () => v.center)
+      .replace(/\{login\}/gi, () => v.login)
+      .replace(/\{parol\}/gi, () => v.password)
+      .replace(/\{havola\}/gi, () => webLink());
+  }
+
+  /** The placeholders for one chat, preferring the name in the system over Telegram's. */
+  private async personal(centerId: number, c: any, text: string) {
+    const n = await this.one(
+      `SELECT COALESCE(s.first_name, t.first_name, p.first_name, tc.first_name) AS first_name,
+              COALESCE(s.last_name, t.last_name, p.last_name, tc.last_name) AS last_name,
+              ${ACCOUNT('phone_number')} AS login, ${ACCOUNT('password')} AS password,
+              COALESCE(tc.chat_type, 'private') AS chat_type,
+              (SELECT name FROM education_centers WHERE id = :c) AS center
+         FROM telegram_chats tc
+         LEFT JOIN students s ON s.id = tc.student_id LEFT JOIN teachers t ON t.id = tc.teacher_id LEFT JOIN parents p ON p.id = tc.parent_id
+        WHERE tc.id = :id`,
+      { c: centerId, id: c.id },
+    );
+    if (CREDENTIALS.test(text) && (n?.chat_type !== 'private' || !sendable(n))) {
+      throw new BadRequestException(
+        n?.chat_type !== 'private'
+          ? 'Login va parol guruhga yuborilmaydi'
+          : 'Bu chatning login-parolini yuborib boʻlmaydi: tizimga kirmagan yoki paroli shifrlangan',
+      );
+    }
+    return this.fill(text, { first: n?.first_name || '', last: n?.last_name || '', center: n?.center || '', login: n?.login || '', password: n?.password || '' }).trim();
+  }
+
+  /** The Telegram chats of a student and of their parents, for the student's page. */
+  async studentChats(centerId: number, studentId: number) {
+    const rows = await this.q(
+      `SELECT DISTINCT ON (tc.chat_id) tc.chat_id::text AS chat_id, tc.username, tc.is_active,
+              CASE WHEN tc.student_id = :s THEN 'student' ELSE 'parent' END AS kind,
+              CASE WHEN tc.student_id = :s THEN TRIM(CONCAT_WS(' ', tc.first_name, tc.last_name))
+                   ELSE TRIM(CONCAT_WS(' ', p.first_name, p.last_name)) END AS name
+         FROM telegram_chats tc LEFT JOIN parents p ON p.id = tc.parent_id
+        WHERE tc.center_id = :c AND COALESCE(tc.chat_type, 'private') = 'private'
+          AND (tc.student_id = :s OR tc.parent_id IN (SELECT parent_id FROM parent_students WHERE student_id = :s))
+        ORDER BY tc.chat_id, tc.id`,
+      { c: centerId, s: studentId || 0 },
+    );
+    return rows
+      .map((r) => ({ chat_id: r.chat_id, kind: r.kind, name: r.name || '', username: r.username || null, active: r.is_active !== false }))
+      .sort((x, y) => (x.kind === y.kind ? 0 : x.kind === 'student' ? -1 : 1));
+  }
+
+  /** Asks Telegram for the usernames missing from the list (people change them, older rows never had one). */
+  async refreshUsernames(centerId: number) {
+    const b = await this.bot(centerId);
+    if (!b?.bot_token || !b.is_active) throw new BadRequestException('Bot ulanmagan');
+    const rows = await this.q(
+      `SELECT DISTINCT chat_id::text AS chat_id FROM telegram_chats
+        WHERE center_id = :c AND is_active = true AND COALESCE(chat_type, 'private') = 'private' AND COALESCE(username, '') = ''
+        LIMIT 200`,
+      { c: centerId },
+    );
+    let found = 0;
+    for (const r of rows) {
+      try {
+        const info = await BotManagerService.call(String(b.bot_token), 'getChat', { chat_id: Number(r.chat_id) });
+        if (info?.username) {
+          await this.exec(`UPDATE telegram_chats SET username = :u WHERE center_id = :c AND chat_id = :id`, { u: String(info.username).slice(0, 64), c: centerId, id: r.chat_id });
+          found++;
+        }
+      } catch {
+        /* blocked or gone: stays without a username */
+      }
+      await new Promise((res) => setTimeout(res, 40));
+    }
+    return { checked: rows.length, found };
   }
 
   async read(centerId: number, chatId: string) {
@@ -358,7 +446,8 @@ export class TelegramAdminService extends SqlService {
     const kind = String(b?.audience || '');
     const sel = `SELECT DISTINCT ON (tc.chat_id) tc.chat_id::text AS chat_id,
                    COALESCE(s.first_name, t.first_name, p.first_name, tc.first_name) AS first_name,
-                   COALESCE(s.last_name, t.last_name, p.last_name, tc.last_name) AS last_name
+                   COALESCE(s.last_name, t.last_name, p.last_name, tc.last_name) AS last_name,
+                   ${ACCOUNT('phone_number')} AS login, ${ACCOUNT('password')} AS password
                   FROM telegram_chats tc
                   LEFT JOIN students s ON s.id = tc.student_id LEFT JOIN teachers t ON t.id = tc.teacher_id LEFT JOIN parents p ON p.id = tc.parent_id
                  WHERE tc.center_id = :c AND tc.is_active = true AND COALESCE(tc.chat_type, 'private') = 'private'`;
@@ -390,8 +479,13 @@ export class TelegramAdminService extends SqlService {
     const text = String(b?.text || '').trim();
     if (!text) throw new BadRequestException('Xabar matnini yozing');
     if (text.length > 3500) throw new BadRequestException('Xabar juda uzun (3500 belgigacha)');
-    const list = await this.recipients(centerId, b);
+    let list = await this.recipients(centerId, b);
     if (!list.length) throw new BadRequestException('Bu tanlovda botga ulangan hech kim yoʻq');
+    // Sign-in details go only to chats that have an account of their own.
+    if (CREDENTIALS.test(text)) {
+      list = list.filter(sendable);
+      if (!list.length) throw new BadRequestException('Bu tanlovda login-paroli bor hisobga ulangan hech kim yoʻq');
+    }
     const center = await this.one(`SELECT name FROM education_centers WHERE id = :c`, { c: centerId });
     const row = await this.one(
       `INSERT INTO telegram_broadcasts (center_id, template_id, target_type, target_id, message_text, total_count, sent_count, failed_count, status, created_at)
@@ -403,10 +497,7 @@ export class TelegramAdminService extends SqlService {
       let sent = 0;
       let failed = 0;
       for (const r of list) {
-        const body = esc(text)
-          .replace(/\{ism\}/gi, esc(r.first_name || ''))
-          .replace(/\{familiya\}/gi, esc(r.last_name || ''))
-          .replace(/\{markaz\}/gi, esc(center?.name || ''));
+        const body = this.fill(esc(text), { first: esc(r.first_name || ''), last: esc(r.last_name || ''), center: esc(center?.name || ''), login: esc(r.login || ''), password: esc(r.password || '') });
         (await this.bots.sendToChat(centerId, Number(r.chat_id), body, undefined, 'Xabarnoma')) ? sent++ : failed++;
         if ((sent + failed) % 20 === 0) {
           await this.exec(`UPDATE telegram_broadcasts SET sent_count = :s, failed_count = :f WHERE id = :id`, { s: sent, f: failed, id });

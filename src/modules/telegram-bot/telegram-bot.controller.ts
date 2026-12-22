@@ -50,6 +50,16 @@ export class TelegramBotController {
     return this.admin.chats(this.family.assertAdmin(req), search, type);
   }
 
+  @Get('me/students/:id/chats')
+  studentChats(@Req() req: any, @Param('id') id: string) {
+    return this.admin.studentChats(this.family.assertAdmin(req), Number(id) || 0);
+  }
+
+  @Post('me/usernames')
+  usernames(@Req() req: any) {
+    return this.admin.refreshUsernames(this.family.assertAdmin(req));
+  }
+
   @Get('me/chats/:chatId/messages')
   chatMessages(@Req() req: any, @Param('chatId') chatId: string, @Query('before') before?: string) {
     return this.admin.messages(this.family.assertAdmin(req), chatId, before);

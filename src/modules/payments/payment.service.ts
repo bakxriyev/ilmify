@@ -524,6 +524,8 @@ export class PaymentService {
         computed_price: computedPrice,
         adjust_reason: adj?.reason || null,
         paid_amount: totalPaidAmount,
+        // Every payment behind paid_amount: the receipt of this row lists them all.
+        payment_ids: [...paidPayments, ...partialPayments].map(p => Number(p.id)),
         debt,
         overdue_lessons: overdueLessons,
       });

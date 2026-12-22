@@ -5,6 +5,7 @@ import { createHash } from 'crypto';
 import { Sequelize } from 'sequelize-typescript';
 import { SqlService } from '../../common/sql-service';
 import { MiniPdf } from '../../common/mini-pdf';
+import { buildReceipt, receiptPdfOf } from '../receipt/receipt-view';
 import { BotManagerService } from './bot-manager.service';
 import { FamilyService, phoneKey } from './family.service';
 import { TelegramBotService } from './telegram-bot.service';
@@ -1254,96 +1255,12 @@ export class BotRuntimeService extends SqlService implements OnModuleInit {
 
   /* ======================================================== payment receipt */
 
-  /** An 80 mm till receipt for one payment, as a PDF. */
+  /** One payment's receipt as a PDF — the same receipt the panel shows and prints. */
   async receiptPdf(paymentId: number): Promise<{ file: Buffer; name: string; student: string; amount: number; month: number; year: number; center_id: number; student_id: number } | null> {
-    const p = await this.one(
-      `SELECT p.id, p.student_id, p.group_id, p.center_id, p.amount, p.month, p.year, p.status, p.payment_type, p.cash_amount, p.card_amount, p.note,
-              to_char(COALESCE(p.paid_at, p.created_at) AT TIME ZONE 'Asia/Tashkent', 'DD.MM.YYYY HH24:MI') AS at,
-              s.first_name, s.last_name, s.phone_number, g.name AS group_name, COALESCE(gs.custom_price, g.monthly_price, 0)::float AS price,
-              ec.name AS center_name, a.academy_name, a.address, a.phone1, a.phone2, a.receipt_header, a.receipt_footer, a.receipt_thank_you_text
-         FROM payments p JOIN students s ON s.id = p.student_id
-         LEFT JOIN groups g ON g.id = p.group_id
-         LEFT JOIN group_students gs ON gs.group_id = p.group_id AND gs.student_id = p.student_id
-         LEFT JOIN education_centers ec ON ec.id = p.center_id
-         LEFT JOIN academy_settings a ON a.center_id = p.center_id
-        WHERE p.id = :id`,
-      { id: paymentId },
-    );
-    if (!p || !Number(p.amount)) return null;
-    const amount = Number(p.amount) || 0;
-    const price = Number(p.price) || 0;
-    const left = Math.max(0, price - amount);
-    const TYPES: Record<string, string> = { naqt: 'Naqd', karta: 'Karta', click: 'Click', payme: 'Payme', uzum: 'Uzum', paynet: 'Paynet', yarim_naqt_yarim_karta: 'Naqd + karta' };
-    const sum = (n: number) => `${Math.round(n).toLocaleString('ru-RU').replace(/\s/g, ' ')} so'm`;
-
-    const W = 226.77;
-    const lines: Array<[string, string]> = [
-      ['Chek', `No ${String(p.id).padStart(6, '0')}`],
-      ['Sana', p.at],
-      ["O'quvchi", fullName(p)],
-      ['Telefon', p.phone_number || '-'],
-      ['Guruh', p.group_name || '-'],
-      ['Oy', `${MONTHS[Number(p.month) - 1] || p.month} ${p.year}`],
-      ["To'lov turi", TYPES[p.payment_type] || p.payment_type || '-'],
-    ];
-    if (p.payment_type === 'yarim_naqt_yarim_karta') lines.push(['Naqd', sum(Number(p.cash_amount) || 0)], ['Karta', sum(Number(p.card_amount) || 0)]);
-    const H = 196 + lines.length * 17 + (left > 0 ? 18 : 0) + (p.address ? 14 : 0);
-    const pdf = new MiniPdf(W, H);
-    const x0 = 14;
-    const inner = W - 28;
-    let y = 16;
-    const center = (t: string, o: any = {}) => {
-      pdf.text(t, x0, y, { ...o, align: 'center', width: inner });
-      y += (o.size ?? 9) + 5;
-    };
-    const dashed = () => {
-      for (let x = x0; x < W - x0; x += 6) pdf.line(x, y, Math.min(x + 3, W - x0), y, '#94a3b8', 0.6);
-      y += 8;
-    };
-    center(String(p.receipt_header || p.academy_name || p.center_name || 'Ilmify'), { size: 12, bold: true });
-    if (p.address) center(String(p.address).slice(0, 48), { size: 7.5, color: '#475569' });
-    center([p.phone1, p.phone2].filter(Boolean).join('  ·  ') || ' ', { size: 7.5, color: '#475569' });
-    y += 2;
-    dashed();
-    center("TO'LOV CHEKI", { size: 11, bold: true });
-    y += 2;
-    for (const [k, v] of lines) {
-      pdf.text(k, x0, y, { size: 8.5, color: '#475569' });
-      pdf.text(String(v).slice(0, 30), x0, y, { size: 8.5, bold: true, align: 'right', width: inner });
-      y += 17;
-    }
-    dashed();
-    pdf.text("To'landi", x0, y + 2, { size: 10, bold: true });
-    pdf.text(sum(amount), x0, y, { size: 14, bold: true, align: 'right', width: inner });
-    y += 22;
-    if (price) {
-      pdf.text('Oylik narx', x0, y, { size: 8.5, color: '#475569' });
-      pdf.text(sum(price), x0, y, { size: 8.5, align: 'right', width: inner });
-      y += 14;
-    }
-    if (left > 0) {
-      pdf.text('Qolgan qarz', x0, y, { size: 8.5, color: '#b91c1c', bold: true });
-      pdf.text(sum(left), x0, y, { size: 8.5, color: '#b91c1c', bold: true, align: 'right', width: inner });
-      y += 18;
-    } else if (price) {
-      center("Oy to'liq to'langan", { size: 8.5, bold: true, color: '#15803d' });
-    }
-    dashed();
-    if (p.receipt_footer) center(String(p.receipt_footer).slice(0, 48), { size: 7.5, color: '#475569' });
-    center(String(p.receipt_thank_you_text || "Rahmat! To'lovingiz qabul qilindi."), { size: 9, bold: true });
-    center('ilmify-edu.uz', { size: 7, color: '#94a3b8' });
-
-    const student = fullName(p);
-    return {
-      file: pdf.toBuffer({ title: `Chek ${p.id}` }),
-      name: `chek_${String(p.id).padStart(6, '0')}.pdf`,
-      student,
-      amount,
-      month: Number(p.month),
-      year: Number(p.year),
-      center_id: Number(p.center_id),
-      student_id: Number(p.student_id),
-    };
+    const r = await buildReceipt(this.db, [paymentId]);
+    if (!r) return null;
+    const { student, amount, month, year, center_id, student_id } = r;
+    return { file: receiptPdfOf(r), name: `chek_${r.number}.pdf`, student, amount, month, year, center_id, student_id };
   }
 
   /** After a payment: the receipt PDF to the student, the parents and the family groups. */

@@ -24,7 +24,9 @@ export class AcademySettingsService {
     if (!settings) {
       settings = await this.academyModel.create({ center_id } as any);
     }
-    await settings.update(dto as any);
+    // The row stays with its own center, whatever the form sends back.
+    const { id, center_id: _other, created_at, updated_at, ...data } = dto as any;
+    await settings.update(data);
     return settings.reload();
   }
 }

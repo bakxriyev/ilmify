@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Body, Patch, Param, Delete, Query, Req } from '@nestjs/common';
+import { Controller, Get, Post, Body, Patch, Param, Delete, Query, Req, Res, ForbiddenException } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiQuery } from '@nestjs/swagger';
 import { ReceiptService } from './receipt.service';
 import { PrintReceiptDto, ReprintReceiptDto } from './dto/create-receipt.dto';
@@ -13,6 +13,41 @@ export class ReceiptController {
   @ApiOperation({ summary: 'Chek chop etish' })
   print(@Body() dto: PrintReceiptDto, @Req() req?: any) {
     return this.receiptService.print(dto, req?.center_id, req?.user?.id || req?.user?.sub, req?.ip);
+  }
+
+  /* The receipts below carry the student's sign-in, so only the center's staff may open them. */
+  private staff(req: any) {
+    if (req?.user?.principal !== 'admin' && req?.user?.principal !== 'super_admin') throw new ForbiddenException('Ruxsat yoʻq');
+  }
+
+  @Get('view')
+  @ApiOperation({ summary: 'Chek (bitta yoki bir nechta toʻlov uchun)' })
+  view(@Query('payments') payments: string, @Req() req?: any) {
+    this.staff(req);
+    return this.receiptService.view(String(payments || '').split(',').map(Number), req?.center_id);
+  }
+
+  @Get('view.pdf')
+  @ApiOperation({ summary: 'Chek PDF (bot yuboradigan fayl)' })
+  async pdf(@Query('payments') payments: string, @Req() req: any, @Res() res: any) {
+    this.staff(req);
+    const file = await this.receiptService.pdf(String(payments || '').split(',').map(Number), req?.center_id);
+    res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': 'attachment; filename="chek.pdf"' });
+    res.end(file);
+  }
+
+  @Post('preview')
+  @ApiOperation({ summary: 'Sozlamalar uchun namuna chek' })
+  preview(@Body() settings: any, @Req() req?: any) {
+    this.staff(req);
+    return this.receiptService.preview(settings, req?.center_id);
+  }
+
+  @Get('history')
+  @ApiOperation({ summary: 'Barcha toʻlovlar cheklari' })
+  history(@Query('page') page?: string, @Query('limit') limit?: string, @Query('q') search?: string, @Query('state') state?: string, @Req() req?: any) {
+    this.staff(req);
+    return this.receiptService.history(req?.center_id, Number(page) || 1, Number(limit) || 20, search, state);
   }
 
   @Post('reprint')

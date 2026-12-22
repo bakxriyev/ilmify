@@ -1,6 +1,8 @@
 import { Injectable, NotFoundException, Logger } from '@nestjs/common';
 import { InjectModel } from '@nestjs/sequelize';
-import { Op, Sequelize } from 'sequelize';
+import { Op, QueryTypes, Sequelize } from 'sequelize';
+import { buildReceipt, previewReceipt, receiptNo, receiptPdfOf } from './receipt-view';
+import { scopedBranchId } from '../../common/tenant-context';
 import { ReceiptModel, ReceiptStatus } from './entities/receipt.entity';
 import { ReceiptTemplateModel } from './entities/receipt-template.entity';
 import { PrintReceiptDto, ReprintReceiptDto } from './dto/create-receipt.dto';
@@ -18,7 +20,6 @@ const monthNames = ['Yanvar', 'Fevral', 'Mart', 'Aprel', 'May', 'Iyun', 'Iyul', 
 @Injectable()
 export class ReceiptService {
   private readonly logger = new Logger(ReceiptService.name);
-  private receiptCounter = 0;
 
   constructor(
     @InjectModel(ReceiptModel) private receiptModel: typeof ReceiptModel,
@@ -31,27 +32,58 @@ export class ReceiptService {
     private printerService: PrinterService,
   ) {}
 
-  async generateReceiptNumber(): Promise<string> {
-    const today = new Date();
-    const prefix = 'REC';
-    const dateStr = `${today.getFullYear()}${String(today.getMonth() + 1).padStart(2, '0')}${String(today.getDate()).padStart(2, '0')}`;
+  async view(paymentIds: number[], center_id: number) {
+    const r = await buildReceipt(this.receiptModel.sequelize as any, paymentIds, center_id, scopedBranchId() ?? null);
+    if (!r) throw new NotFoundException('Chek topilmadi');
+    return r;
+  }
 
-    const lastReceipt = await this.receiptModel.findOne({
-      where: { receipt_number: { [Op.like]: `${prefix}-${dateStr}-%` } },
-      order: [['id', 'DESC']],
-    });
+  async pdf(paymentIds: number[], center_id: number) {
+    return receiptPdfOf(await this.view(paymentIds, center_id));
+  }
 
-    let seq = 1;
-    if (lastReceipt) {
-      const parts = lastReceipt.receipt_number.split('-');
-      seq = (parseInt(parts[parts.length - 1], 10) || 0) + 1;
+  preview(settings: any, center_id: number) {
+    return previewReceipt(this.receiptModel.sequelize as any, center_id, settings);
+  }
+
+  /** Every payment that took money, cancelled ones included: each of them has a receipt to open. */
+  async history(center_id: number, page: number, limit: number, search?: string, state?: string) {
+    const size = Math.min(100, Math.max(1, limit));
+    const where = [
+      'p.center_id = :c',
+      'p.amount > 0',
+      "(p.status IN ('paid', 'partial') OR p.cancelled_at IS NOT NULL)",
+      '(:b::bigint IS NULL OR p.branch_id IS NULL OR p.branch_id = :b::bigint)',
+    ];
+    if (state === 'active') where.push('p.cancelled_at IS NULL');
+    if (state === 'cancelled') where.push('p.cancelled_at IS NOT NULL');
+    const text = String(search || '').trim();
+    if (text) {
+      where.push(`(CONCAT_WS(' ', s.first_name, s.last_name) ILIKE :q OR CONCAT_WS(' ', s.last_name, s.first_name) ILIKE :q OR s.phone_number ILIKE :q
+        OR EXISTS (SELECT 1 FROM receipts x WHERE x.payment_id = p.id AND x.receipt_number ILIKE :q) OR 'CH-' || LPAD(p.id::text, 6, '0') ILIKE :q)`);
     }
-
-    return `${prefix}-${dateStr}-${String(seq).padStart(6, '0')}`;
+    const from = `FROM payments p JOIN students s ON s.id = p.student_id LEFT JOIN groups g ON g.id = p.group_id WHERE ${where.join(' AND ')}`;
+    const replacements = { c: center_id, b: scopedBranchId() ?? null, q: `%${text.replace(/[\\%_]/g, '\\$&')}%`, limit: size, offset: (Math.max(1, page) - 1) * size };
+    const db = this.receiptModel.sequelize as any;
+    const [count] = await db.query(`SELECT COUNT(*)::int AS n ${from}`, { replacements, type: QueryTypes.SELECT });
+    const rows = await db.query(
+      `SELECT p.id::int AS payment_id, p.amount::float AS amount, p.month, p.year, p.payment_type, p.cancelled_at, p.cancel_reason,
+              COALESCE(p.paid_at, p.created_at) AS paid_at, CONCAT_WS(' ', s.first_name, s.last_name) AS student, s.phone_number AS phone, g.name AS group_name,
+              (SELECT r.receipt_number FROM receipts r WHERE r.payment_id = p.id ORDER BY r.id LIMIT 1) AS number
+         ${from} ORDER BY COALESCE(p.paid_at, p.created_at) DESC, p.id DESC LIMIT :limit OFFSET :offset`,
+      { replacements, type: QueryTypes.SELECT },
+    );
+    return {
+      rows: rows.map((r: any) => ({ ...r, number: r.number || receiptNo(r.payment_id) })),
+      count: count.n,
+      page: Math.max(1, page),
+      totalPages: Math.max(1, Math.ceil(count.n / size)),
+    };
   }
 
   async print(dto: PrintReceiptDto, center_id: number, admin_id?: number, client_ip?: string): Promise<ReceiptModel> {
-    const payment = await this.paymentModel.findByPk(dto.payment_id, {
+    const payment = await this.paymentModel.findOne({
+      where: { id: dto.payment_id, center_id },
       include: [
         { model: StudentModel, attributes: ['id', 'first_name', 'last_name', 'phone_number', 'password'] },
         { model: GroupModel, attributes: ['id', 'name'] },
@@ -83,7 +115,9 @@ export class ReceiptService {
     const amount = Number(payment.amount);
     const total = amount - discount + penalty;
 
-    const receiptNumber = await this.generateReceiptNumber();
+    // One payment keeps one number, the same one the bot's PDF carries.
+    const existing = await this.receiptModel.findOne({ where: { payment_id: payment.id, center_id }, order: [['id', 'ASC']] });
+    const receiptNumber = existing?.receipt_number || receiptNo(Number(payment.id));
     const now = new Date();
 
     // Get printer
@@ -135,7 +169,7 @@ export class ReceiptService {
     };
 
     // Save receipt record
-    const receipt = await this.receiptModel.create({
+    const receipt = existing || await this.receiptModel.create({
       receipt_number: receiptNumber,
       payment_id: payment.id,
       amount,

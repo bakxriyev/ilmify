@@ -40,6 +40,17 @@ type EditField = 'first' | 'last' | 'age' | 'pw1' | 'pw2' | 'p_name' | 'p_phone'
 const TABLE: Record<Kind, string> = { student: 'students', parent: 'parents', teacher: 'teachers' };
 const KIND_LABEL: Record<Kind, string> = { student: 'Oʻquvchi', parent: 'Ota-ona', teacher: 'Ustoz' };
 
+/** The panel's rule for the Telegram section: a director, or an admin who was given it. */
+function canSeeTelegram(a: { role: string; permissions: any }) {
+  if (a.role === 'director' || !a.permissions) return true;
+  try {
+    const p = typeof a.permissions === 'string' ? JSON.parse(a.permissions) : a.permissions;
+    return p?.telegram !== false;
+  } catch {
+    return true;
+  }
+}
+
 /**
  * The center's Telegram bot, run inside the backend: Telegram posts every update to a webhook, so the
  * bot works the moment an admin saves its token in the panel, with no separate process.
@@ -96,6 +107,10 @@ export class BotRuntimeService extends SqlService implements OnModuleInit {
       `ALTER TABLE telegram_chats ADD COLUMN IF NOT EXISTS title VARCHAR(255)`,
       `ALTER TABLE telegram_chats ADD COLUMN IF NOT EXISTS unread INTEGER NOT NULL DEFAULT 0`,
       `ALTER TABLE telegram_chats ADD COLUMN IF NOT EXISTS last_message_at TIMESTAMPTZ`,
+      // "Admin bilan yozishish": only these requests are counted in the sidebar and notified.
+      `ALTER TABLE telegram_chats ADD COLUMN IF NOT EXISTS support_until TIMESTAMPTZ`,
+      `ALTER TABLE telegram_chats ADD COLUMN IF NOT EXISTS support_unread INTEGER NOT NULL DEFAULT 0`,
+      `ALTER TABLE telegram_messages ADD COLUMN IF NOT EXISTS support BOOLEAN NOT NULL DEFAULT false`,
       `CREATE INDEX IF NOT EXISTS telegram_chats_center_chat ON telegram_chats (center_id, chat_id)`,
       `ALTER TABLE telegram_messages ADD COLUMN IF NOT EXISTS file_id VARCHAR(255)`,
       `ALTER TABLE telegram_messages ADD COLUMN IF NOT EXISTS file_name VARCHAR(255)`,
@@ -351,6 +366,43 @@ export class BotRuntimeService extends SqlService implements OnModuleInit {
     return r?.id;
   }
 
+  /** Marks the message just saved as a request to the admins and tells them (once until they open it). */
+  private async requestAdmin(centerId: number, row: any, msg: any) {
+    const c = centerId;
+    const chat = msg.chat.id;
+    await this.exec(
+      `UPDATE telegram_messages SET support = true WHERE id = (SELECT MAX(id) FROM telegram_messages WHERE center_id = :c AND chat_id = :chat AND from_bot = false AND tg_message_id = :mid)`,
+      { c, chat, mid: msg.message_id },
+    );
+    const before = await this.one(`SELECT MAX(support_unread) AS n FROM telegram_chats WHERE center_id = :c AND chat_id = :chat`, { c, chat });
+    await this.exec(
+      `UPDATE telegram_chats SET support_unread = support_unread + 1, support_until = NOW() + INTERVAL '24 hours' WHERE center_id = :c AND chat_id = :chat`,
+      { c, chat },
+    );
+    if (Number(before?.n) > 0) return;
+
+    try {
+      const who = await this.signedIn(c, row);
+      const name = who?.name || fullName(msg.from) || msg.from?.username || 'Telegram foydalanuvchisi';
+      const staff = await this.q(`SELECT id, role, permissions FROM admin WHERE center_id = :c`, { c });
+      for (const a of staff.filter((x) => canSeeTelegram(x))) {
+        await this.exec(
+          `INSERT INTO notifications (user_id, center_id, role, title, description, link, is_read, sender_type, "createdAt", "updatedAt")
+           VALUES (:u, :c, NULL, :t, :d, :l, false, 'telegram', NOW(), NOW())`,
+          {
+            u: a.id,
+            c,
+            t: 'Admin bilan bogʻlanish soʻrovi',
+            d: `${who ? KIND_LABEL[who.kind] + ' ' : ''}${name} Telegram botda siz bilan bogʻlanmoqchi.`,
+            l: `/telegram-bot?chat=${chat}`,
+          },
+        );
+      }
+    } catch (e: any) {
+      this.log.warn(`support notification ${c}: ${e?.message || e}`);
+    }
+  }
+
   private keyboard(centerId: number, kind: Kind = 'student') {
     if (kind === 'teacher') {
       return {
@@ -415,8 +467,18 @@ export class BotRuntimeService extends SqlService implements OnModuleInit {
     const isPassword = st?.step === 'password' && !!text && !text.startsWith('/');
     const isEdit = st?.step === 'edit' && !!text && !text.startsWith('/');
     const hidden = isPassword || (isEdit && (st as any).field.startsWith('pw'));
+    // Is this a request to the admins? Tapping the button opens the conversation, any other menu
+    // button or command closes it; what is written in between belongs to it.
+    const menu = text.startsWith('/') || (text !== BTN.admin && (Object.values(BTN) as string[]).includes(text));
+    const talking = !!row.support_until && new Date(row.support_until) > new Date();
+    const support = !hidden && !isEdit && !menu && !msg.contact && (text === BTN.admin || talking);
+    if (menu && talking) {
+      await this.exec(`UPDATE telegram_chats SET support_until = NULL WHERE center_id = :c AND chat_id = :chat`, { c: centerId, chat: chatId });
+    }
+
     // Typing the number again while choosing a role starts over.
     await this.inbound(centerId, msg, hidden);
+    if (support) await this.requestAdmin(centerId, row, msg);
 
     // Commands work from any step.
     const cmd = text.match(/^\/(\w+)(?:@\w+)?(?:\s+(.*))?$/)?.[1]?.toLowerCase();
@@ -560,7 +622,9 @@ export class BotRuntimeService extends SqlService implements OnModuleInit {
         ORDER BY p.id DESC LIMIT 1`,
       { c: centerId, k },
     );
-    if (p) out.push({ kind: 'parent', id: Number(p.id), name: fullName(p) });
+    // A number shared by a child and a parent is the child's: the bot signs in as the student only, with
+    // the student's password. (A teacher's number is still asked which role.)
+    if (p && !s) out.push({ kind: 'parent', id: Number(p.id), name: fullName(p) });
     return out;
   }
 

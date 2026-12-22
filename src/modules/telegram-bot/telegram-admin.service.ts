@@ -115,7 +115,7 @@ export class TelegramAdminService extends SqlService {
     const s = String(search || '').trim().toLowerCase();
     const rows = await this.q(
       `SELECT c.chat_id::text AS chat_id, COALESCE(c.chat_type, 'private') AS chat_type, c.title, c.first_name, c.last_name, c.username,
-              c.unread, c.is_active, c.student_id, c.parent_id, c.teacher_id, c.created_at,
+              c.unread, c.support_unread, c.is_active, c.student_id, c.parent_id, c.teacher_id, c.created_at,
               t.first_name AS t_first, t.last_name AS t_last, t.phone_number AS t_phone,
               s.first_name AS s_first, s.last_name AS s_last, s.phone_number AS s_phone, s.photo AS s_photo,
               p.first_name AS p_first, p.last_name AS p_last, p.phone_number AS p_phone,
@@ -149,6 +149,7 @@ export class TelegramAdminService extends SqlService {
         group_kind: group ? (r.class_kind === 'class' ? 'class' : Number(r.family_kids) > 0 || r.class_kind === 'family' ? 'family' : 'pending') : null,
         class_group: r.class_group || null,
         unread: Number(r.unread) || 0,
+        support: Number(r.support_unread) || 0,
         active: r.is_active !== false,
         last: r.last_at ? { text: r.last_text || '', type: r.last_type || 'text', from_bot: !!r.last_from_bot, at: r.last_at } : null,
       };
@@ -191,7 +192,9 @@ export class TelegramAdminService extends SqlService {
     const sender = String(u.full_name || u.name || fullName(u.first_name, u.last_name) || 'Administrator').slice(0, 120);
     const r = await this.bots.send(centerId, Number(c.chat_id), esc(text), undefined, sender);
     if (!r) throw new BadRequestException('Telegram xabarni qabul qilmadi (foydalanuvchi botni bloklagan boʻlishi mumkin)');
-    await this.exec(`UPDATE telegram_chats SET unread = 0 WHERE center_id = :c AND chat_id = :id`, { c: centerId, id: chatId });
+    await this.seen(centerId, chatId);
+    // The person's answer to this reply is part of the same conversation.
+    await this.exec(`UPDATE telegram_chats SET support_until = NOW() + INTERVAL '24 hours' WHERE center_id = :c AND chat_id = :id AND COALESCE(chat_type, 'private') = 'private'`, { c: centerId, id: chatId });
     const m = await this.one(
       `SELECT id, from_bot, text, message_type, sender_name, created_at FROM telegram_messages WHERE center_id = :c AND chat_id = :id AND from_bot = true ORDER BY id DESC LIMIT 1`,
       { c: centerId, id: chatId },
@@ -200,8 +203,17 @@ export class TelegramAdminService extends SqlService {
   }
 
   async read(centerId: number, chatId: string) {
-    await this.exec(`UPDATE telegram_chats SET unread = 0 WHERE center_id = :c AND chat_id = :id`, { c: centerId, id: chatId });
+    await this.seen(centerId, chatId);
     return { ok: true };
+  }
+
+  /** An admin opened or answered the chat: nothing there is waiting any more. */
+  private async seen(centerId: number, chatId: string) {
+    await this.exec(`UPDATE telegram_chats SET unread = 0, support_unread = 0 WHERE center_id = :c AND chat_id = :id`, { c: centerId, id: chatId });
+    await this.exec(
+      `UPDATE notifications SET is_read = true WHERE is_read = false AND link = :l AND user_id IN (SELECT id FROM admin WHERE center_id = :c)`,
+      { c: centerId, l: `/telegram-bot?chat=${chatId}` },
+    ).catch(() => undefined);
   }
 
   async file(centerId: number, id: number) {
@@ -281,9 +293,9 @@ export class TelegramAdminService extends SqlService {
     return r;
   }
 
-  /** For the panel's notifier: unread count and messages that came in after `after` (cheap, polled). */
+  /** For the panel's notifier: people waiting for an admin, and their messages after `after` (cheap, polled). */
   async unread(centerId: number, after?: string) {
-    const n = await this.one(`SELECT COALESCE(SUM(unread), 0) AS n FROM telegram_chats WHERE center_id = :c`, { c: centerId });
+    const n = await this.one(`SELECT COUNT(DISTINCT chat_id) AS n FROM telegram_chats WHERE center_id = :c AND support_unread > 0`, { c: centerId });
     const last = await this.one(`SELECT COALESCE(MAX(id), 0) AS id FROM telegram_messages WHERE center_id = :c AND from_bot = false`, { c: centerId });
     const since = Number(after) || 0;
     const rows = since
@@ -295,7 +307,7 @@ export class TelegramAdminService extends SqlService {
              FROM telegram_messages m
              LEFT JOIN LATERAL (SELECT * FROM telegram_chats x WHERE x.center_id = m.center_id AND x.chat_id = m.chat_id ORDER BY x.id LIMIT 1) c ON true
              LEFT JOIN students s ON s.id = c.student_id LEFT JOIN teachers t ON t.id = c.teacher_id LEFT JOIN parents p ON p.id = c.parent_id
-            WHERE m.center_id = :c AND m.from_bot = false AND m.id > :after AND COALESCE(c.chat_type, 'private') = 'private'
+            WHERE m.center_id = :c AND m.from_bot = false AND m.support AND m.id > :after AND COALESCE(c.chat_type, 'private') = 'private'
             ORDER BY m.id DESC LIMIT 5`,
           { c: centerId, after: since },
         )

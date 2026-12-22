@@ -539,10 +539,20 @@ async generateLessons(
 ) {
   const group = await this.groupModel.findByPk(groupId);
   if (!group) throw new NotFoundException('Guruh topilmadi');
-  const lessons = await this.createLessons(groupId, startDate, durationMonths, time, parity, room_id, start_time, end_time, weekdays);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !dayjs(startDate).isValid()) {
+    throw new BadRequestException('Boshlanish sanasi noto‘g‘ri');
+  }
+  if (!Number.isInteger(durationMonths) || durationMonths < 1 || durationMonths > 36) {
+    throw new BadRequestException('Davomiylik 1 dan 36 oygacha bo‘lishi kerak');
+  }
+  const start = start_time || time;
+  if (end_time && end_time.slice(0, 5) <= start.slice(0, 5)) {
+    throw new BadRequestException('Tugash vaqti boshlanishidan keyin bo‘lishi kerak');
+  }
+  const { created, skipped } = await this.createLessons(groupId, startDate, durationMonths, time, parity, room_id || group.room_id, start_time, end_time, weekdays, true);
   // Guruhga parity va weekdays ni saqlaymiz
-  await group.update({ parity, weekdays: weekdays || null } as any);
-  return { created: lessons.length };
+  await group.update({ parity, weekdays: (parity === 'everyday' ? weekdays : null) || null } as any);
+  return { created, skipped };
 }
 
 async createLessons(
@@ -555,8 +565,9 @@ async createLessons(
   start_time?: string,
   end_time?: string,
   weekdays?: 'mon-fri' | 'mon-sat',
+  skipTaken = false,
 ) {
-  const lessons: any[] = [];
+  let lessons: any[] = [];
   const start = dayjs(startDate);
   const endDate = start.add(durationMonths, 'month');
 
@@ -612,6 +623,16 @@ async createLessons(
     current = current.add(1, 'day');
   }
 
+  // A day that already has a lesson is left as it is, so running it twice adds nothing.
+  let skipped = 0;
+  if (skipTaken && lessons.length) {
+    const existing = await this.groupLessonModel.findAll({ where: { group_id: groupId }, attributes: ['date'], raw: true });
+    const taken = new Set(existing.map((l: any) => new Date(l.date).toISOString().slice(0, 10)));
+    const total = lessons.length;
+    lessons = lessons.filter((l) => !taken.has(l.date.toISOString().slice(0, 10)));
+    skipped = total - lessons.length;
+  }
+
   if (lessons.length) {
     await this.groupLessonModel.bulkCreate(lessons);
     // Agar groupda room_id yo'q bo'lsa, birinchi darsning xonasini groupga yozib qo'yamiz
@@ -623,7 +644,7 @@ async createLessons(
     }
   }
 
-  return lessons;
+  return { created: lessons.length, skipped };
 }
 
 

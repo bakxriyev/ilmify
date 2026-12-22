@@ -95,6 +95,14 @@ export class GroupLessonController {
     );
   }
 
+  @Post('bulk-delete')
+  @ApiOperation({ summary: 'Tanlangan darslarni o\'chirish' })
+  async bulkDelete(
+    @Body() body: { group_id: number; lesson_ids: number[]; force?: boolean },
+  ) {
+    return this.lessonService.removeMany(Number(body.group_id), body.lesson_ids, body.force === true);
+  }
+
   @Delete(':lessonId')
   async deleteLesson(
     @Param('lessonId', ParseIntPipe) lessonId: number,

@@ -17,6 +17,11 @@ export class CreateGroupDto {
   @IsOptional()
   support_teacher_id?: number;
 
+  @ApiProperty({ description: 'Guruh turi', example: 'double', enum: ['group', 'single', 'double', 'triple'], required: false })
+  @IsOptional()
+  @IsIn(['group', 'single', 'double', 'triple'])
+  group_type?: string;
+
   @ApiProperty({ description: "Fan: 'english' (level bilan) yoki 'other'", example: 'english', required: false })
   @IsOptional()
   @IsIn(['english', 'other'])

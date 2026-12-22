@@ -54,10 +54,11 @@ export class AutoCallService extends SqlService implements OnModuleInit {
         note VARCHAR(300), created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), finished_at TIMESTAMPTZ)`,
       `CREATE TABLE IF NOT EXISTS auto_call_items (
         id SERIAL PRIMARY KEY, job_id INTEGER NOT NULL, center_id INTEGER NOT NULL, student_id BIGINT NOT NULL,
-        student_name VARCHAR(160), kind VARCHAR(8), person_name VARCHAR(160), chat_id BIGINT, username VARCHAR(64), phone VARCHAR(32),
+        student_name VARCHAR(160), kind VARCHAR(8), person_name VARCHAR(160), chat_id BIGINT, username VARCHAR(64), phone VARCHAR(64),
         message TEXT, status VARCHAR(12) NOT NULL DEFAULT 'queued', detail VARCHAR(300), seconds INTEGER, started_at TIMESTAMPTZ)`,
       `CREATE INDEX IF NOT EXISTS auto_call_items_job ON auto_call_items (job_id, status)`,
       `CREATE INDEX IF NOT EXISTS auto_call_items_center ON auto_call_items (center_id, started_at)`,
+      `ALTER TABLE auto_call_items ALTER COLUMN phone TYPE VARCHAR(64)`,
       // A restart drops whatever was in the queue: nothing is dialled behind the admin's back later.
       `UPDATE auto_call_items SET status = 'cancelled' WHERE status IN ('queued', 'calling')`,
       `UPDATE auto_call_jobs SET status = 'stopped', note = 'Server qayta ishga tushdi', finished_at = NOW() WHERE status = 'running'`,
@@ -208,7 +209,7 @@ export class AutoCallService extends SqlService implements OnModuleInit {
          FROM telegram_chats c JOIN students st ON st.id = c.student_id
         WHERE :st AND c.center_id = :c AND c.is_active = true AND COALESCE(c.chat_type, 'private') = 'private'
        UNION
-       SELECT 'parent', c.chat_id::text, c.username, ps.student_id, p.phone_number, TRIM(CONCAT_WS(' ', p.first_name, p.last_name))
+       SELECT 'parent', c.chat_id::text, c.username, ps.student_id, CONCAT_WS(',', p.phone_number, p.phone_number2), TRIM(CONCAT_WS(' ', p.first_name, p.last_name))
          FROM telegram_chats c JOIN parents p ON p.id = c.parent_id JOIN parent_students ps ON ps.parent_id = p.id
         WHERE :pa AND c.center_id = :c AND c.is_active = true AND COALESCE(c.chat_type, 'private') = 'private'`,
       { c: centerId, st: !!s.to_student, pa: !!s.to_parents },

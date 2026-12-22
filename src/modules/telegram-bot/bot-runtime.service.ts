@@ -9,6 +9,7 @@ import { buildReceipt, receiptPdfOf } from '../receipt/receipt-view';
 import { BotManagerService } from './bot-manager.service';
 import { FamilyService, phoneKey } from './family.service';
 import { TelegramBotService } from './telegram-bot.service';
+import { parentPhoneSql } from '../../common/parent-phone';
 
 const MONTHS = ['yanvar', 'fevral', 'mart', 'aprel', 'may', 'iyun', 'iyul', 'avgust', 'sentabr', 'oktabr', 'noyabr', 'dekabr'];
 const esc = (s: any) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -617,7 +618,7 @@ export class BotRuntimeService extends SqlService implements OnModuleInit {
     if (t) out.push({ kind: 'teacher', id: Number(t.id), name: fullName(t) });
     const p = await this.one(
       `SELECT p.id, p.first_name, p.last_name FROM parents p
-        WHERE RIGHT(regexp_replace(COALESCE(p.phone_number, ''), '\\D', '', 'g'), 9) = :k
+        WHERE ${parentPhoneSql('p')}
           AND EXISTS (SELECT 1 FROM parent_students ps JOIN students s ON s.id = ps.student_id WHERE ps.parent_id = p.id AND s.center_id = :c)
         ORDER BY p.id DESC LIMIT 1`,
       { c: centerId, k },
@@ -775,7 +776,7 @@ export class BotRuntimeService extends SqlService implements OnModuleInit {
       const me = await this.one(`SELECT last_name, RIGHT(regexp_replace(COALESCE(phone_number, ''), '\\D', '', 'g'), 9) AS k FROM students WHERE id = :id`, { id: who.id });
       if (me?.k === key) return again('⚠️ Bu sizning oʻz raqamingiz. Ota-onangiz raqamini yozing:', '90 123 45 67');
       let parent = await this.one(
-        `SELECT id, first_name, last_name FROM parents WHERE (center_id = :c OR center_id IS NULL) AND RIGHT(regexp_replace(phone_number, '\\D', '', 'g'), 9) = :k ORDER BY id LIMIT 1`,
+        `SELECT id, first_name, last_name FROM parents WHERE (center_id = :c OR center_id IS NULL) AND ${parentPhoneSql()} ORDER BY id LIMIT 1`,
         { c: centerId, k: key },
       );
       let password: string | null = null;

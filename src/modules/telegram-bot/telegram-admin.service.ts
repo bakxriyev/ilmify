@@ -139,7 +139,7 @@ export class TelegramAdminService extends SqlService {
          LEFT JOIN telegram_class_links cl ON cl.center_id = :c AND cl.chat_id = c.chat_id
          LEFT JOIN groups g ON g.id = cl.group_id
         WHERE (:t = '' OR COALESCE(c.chat_type, 'private') = :t)
-          AND (:s = '' OR LOWER(CONCAT_WS(' ', c.title, c.first_name, c.last_name, c.username, s.first_name, s.last_name, s.phone_number, p.first_name, p.last_name, p.phone_number, t.first_name, t.last_name, t.phone_number)) LIKE :like)
+          AND (:s = '' OR LOWER(CONCAT_WS(' ', c.title, c.first_name, c.last_name, c.username, s.first_name, s.last_name, s.phone_number, p.first_name, p.last_name, p.phone_number, p.phone_number2, t.first_name, t.last_name, t.phone_number)) LIKE :like)
         ORDER BY COALESCE(m.created_at, c.last_message_at, c.created_at) DESC NULLS LAST
         LIMIT 5000`,
       { c: centerId, t: type === 'private' || type === 'group' ? type : '', s, like: `%${s}%` },

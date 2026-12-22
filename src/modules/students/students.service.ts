@@ -22,6 +22,7 @@ import { UnitResultModel } from '../unit_result/model/unit_result.entity';
 import { GroupLessonModel } from '../group-lesson/entities/group-lesson.entity';
 import { RoomModel } from '../rooms/entities/room.entity';
 import { StudentCoinsModel } from '../student-coins/entities/student-coin.entity';
+import { normalizePhone } from '../../common/parent-phone';
 import { ParentModel } from '../parents/entities/parent.entity';
 import { ParentStudentModel } from '../parents/entities/parent-student.entity';
 import { EducationCenterModel } from '../education-centers/entities/education-center.entity';
@@ -117,7 +118,7 @@ export class StudentService {
       await this.checkStudentLimit(center_id);
     }
 
-    const { parent_first_name, parent_last_name, parent_phone_number, parent_password, ...studentData } = createDto;
+    const { parent_first_name, parent_last_name, parent_phone_number, parent_phone_number2, parent_password, ...studentData } = createDto;
 
     const student = await this.studentModel.create({
       ...studentData,
@@ -128,8 +129,11 @@ export class StudentService {
     });
 
     if (parent_first_name && parent_last_name && parent_phone_number) {
+      const phone = normalizePhone(parent_phone_number);
+      const second = normalizePhone(parent_phone_number2);
+      const phone2 = second && second !== phone ? second : null;
       let parent = await this.parentModel.findOne({
-        where: { phone_number: parent_phone_number },
+        where: { [Op.or]: [{ phone_number: [parent_phone_number, phone] }, { phone_number2: phone }] },
       });
 
       if (!parent) {
@@ -139,10 +143,13 @@ export class StudentService {
         parent = await this.parentModel.create({
           first_name: parent_first_name,
           last_name: parent_last_name,
-          phone_number: parent_phone_number,
+          phone_number: phone,
+          phone_number2: phone2,
           password: generatedPassword,
           center_id: center_id || null,
         });
+      } else if (phone2 && !parent.phone_number2 && phone2 !== parent.phone_number) {
+        await parent.update({ phone_number2: phone2 });
       }
 
       await this.parentStudentModel.findOrCreate({
@@ -390,7 +397,7 @@ export class StudentService {
             include: [{
               model: ParentModel,
               as: 'parent',
-              attributes: ['id', 'first_name', 'last_name', 'phone_number', 'photo'],
+              attributes: ['id', 'first_name', 'last_name', 'phone_number', 'phone_number2', 'photo'],
             }],
           },
           {
@@ -879,6 +886,9 @@ export class StudentService {
     if (!secondaryStudent) throw new NotFoundException('Qo\'shiladigan student topilmadi');
 
     await this.sequelize.transaction(async (transaction) => {
+      // The duplicate being merged away still holds its seat until the end of this transaction.
+      await this.sequelize.query(`SET LOCAL ilmify.skip_seats = 'on'`, { transaction });
+
       // 1. Guruh munosabatlarini ko'chirish
       const secGroupStudents = await GroupStudentModel.findAll({
         where: { student_id: secondary_student_id },

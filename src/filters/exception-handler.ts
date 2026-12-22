@@ -49,6 +49,17 @@ export class ExceptionHandlerFilter implements ExceptionFilter {
             });
         }
 
+        // RAISE EXCEPTION from our own database checks: the message is meant for the admin.
+        if (exception?.original?.code === 'P0001') {
+            return response.status(400).json({
+                message: exception.original.message,
+                requestTime,
+                url: request.url,
+                errorName: 'BadRequestException',
+                statusCode: 400,
+            });
+        }
+
         console.error('  Unhandled error stack:', exception?.stack || 'No stack trace');
 
         return response.status(500).json({

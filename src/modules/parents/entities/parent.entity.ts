@@ -16,6 +16,10 @@ export class ParentModel extends Model {
   @Column({ type: DataType.STRING, allowNull: false, unique: true })
   phone_number: string;
 
+  /** A second number (the other parent, or a second SIM). */
+  @Column({ type: DataType.STRING, allowNull: true })
+  phone_number2: string | null;
+
   @Column({ type: DataType.STRING, allowNull: false })
   password: string;
 

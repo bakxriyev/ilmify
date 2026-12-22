@@ -5,6 +5,7 @@ import { randomInt } from 'crypto';
 import { Sequelize } from 'sequelize-typescript';
 import { SqlService } from '../../common/sql-service';
 import { BotManagerService } from './bot-manager.service';
+import { parentPhoneSql } from '../../common/parent-phone';
 
 const MONTHS = ['Yanvar', 'Fevral', 'Mart', 'Aprel', 'May', 'Iyun', 'Iyul', 'Avgust', 'Sentabr', 'Oktabr', 'Noyabr', 'Dekabr'];
 const esc = (s: any) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -108,7 +109,7 @@ export class FamilyService extends SqlService implements OnModuleInit {
     if (!chatId) throw new BadRequestException('chat_id kerak');
     if (!key) return { found: false, reason: 'format' };
     const parent = await this.one(
-      `SELECT id, first_name, last_name FROM parents WHERE center_id = :c AND RIGHT(regexp_replace(phone_number, '\\D', '', 'g'), 9) = :k ORDER BY id LIMIT 1`,
+      `SELECT id, first_name, last_name FROM parents WHERE center_id = :c AND ${parentPhoneSql()} ORDER BY id LIMIT 1`,
       { c: centerId, k: key },
     );
     if (parent) {
@@ -178,7 +179,7 @@ export class FamilyService extends SqlService implements OnModuleInit {
     const child = await this.one(`SELECT id, first_name, last_name FROM students WHERE id = :s AND center_id = :c`, { s: studentId, c: centerId });
     if (!child) throw new NotFoundException('O‘quvchi topilmadi');
     let parent = await this.one(
-      `SELECT id, first_name FROM parents WHERE center_id = :c AND RIGHT(regexp_replace(phone_number, '\\D', '', 'g'), 9) = :k ORDER BY id LIMIT 1`,
+      `SELECT id, first_name FROM parents WHERE center_id = :c AND ${parentPhoneSql()} ORDER BY id LIMIT 1`,
       { c: centerId, k: key },
     );
     let password: string | null = null;

@@ -57,6 +57,11 @@ export class CreateStudentDto {
   @IsString()
   parent_phone_number?: string;
 
+  @ApiPropertyOptional({ description: 'Ota-onaning ikkinchi raqami' })
+  @IsOptional()
+  @IsString()
+  parent_phone_number2?: string;
+
   @ApiPropertyOptional({ description: 'Ota-onaning paroli' })
   @IsOptional()
   @IsString()
@@ -122,6 +127,11 @@ export class UpdateStudentDto {
   @IsOptional()
   @IsString()
   parent_phone_number?: string;
+
+  @ApiPropertyOptional({ description: 'Ota-onaning ikkinchi raqami' })
+  @IsOptional()
+  @IsString()
+  parent_phone_number2?: string;
 }
 
 export class UpdateStudentPasswordDto {

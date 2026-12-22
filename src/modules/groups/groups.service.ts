@@ -15,6 +15,34 @@ import { ChatRoomModel, ChatRoomType } from '../chat/entities/chat-room.entity';
 import { RoomModel } from '../rooms/entities/room.entity';
 import { AttendanceModel } from '../attendence/model/attendence.entity';
 
+/** Seats of each small-group type; an ordinary 'group' has no limit. */
+export const GROUP_SEATS: Record<string, number> = { single: 1, double: 2, triple: 3 };
+
+/**
+ * The seat limit lives in the database, so every way of enrolling (panel, bulk add, transfer,
+ * trial lesson, lead, intake) obeys it, including two admins adding at the same moment.
+ */
+const SEAT_LIMIT_SQL = [
+  `ALTER TABLE groups ADD COLUMN IF NOT EXISTS group_type VARCHAR(10) NOT NULL DEFAULT 'group'`,
+  `CREATE OR REPLACE FUNCTION ilmify_check_seats() RETURNS trigger AS $fn$
+   DECLARE kind VARCHAR(10); seats INT; taken INT;
+   BEGIN
+     IF NEW.left_date IS NOT NULL OR current_setting('ilmify.skip_seats', true) = 'on' THEN RETURN NEW; END IF;
+     IF TG_OP = 'UPDATE' AND OLD.left_date IS NULL AND OLD.group_id = NEW.group_id THEN RETURN NEW; END IF;
+     SELECT group_type INTO kind FROM groups WHERE id = NEW.group_id FOR NO KEY UPDATE;
+     seats := CASE kind WHEN 'single' THEN 1 WHEN 'double' THEN 2 WHEN 'triple' THEN 3 END;
+     IF seats IS NULL THEN RETURN NEW; END IF;
+     SELECT COUNT(*) INTO taken FROM group_students
+      WHERE group_id = NEW.group_id AND left_date IS NULL AND student_id <> NEW.student_id;
+     IF taken >= seats THEN
+       RAISE EXCEPTION 'Bu % guruhda % ta oʻrin bor, hammasi band', initcap(kind), seats USING ERRCODE = 'P0001';
+     END IF;
+     RETURN NEW;
+   END $fn$ LANGUAGE plpgsql`,
+  `DROP TRIGGER IF EXISTS ilmify_seats ON group_students`,
+  `CREATE TRIGGER ilmify_seats BEFORE INSERT OR UPDATE ON group_students FOR EACH ROW EXECUTE FUNCTION ilmify_check_seats()`,
+];
+
 /** CEFR levels an English group can have; seeded once into the shared levels table. */
 export const ENGLISH_LEVELS: { name: string; title: string; description: string }[] = [
   { name: 'Beginner', title: 'A0', description: 'Noldan boshlovchilar' },
@@ -44,6 +72,12 @@ export class GroupService implements OnModuleInit {
       }
     } catch (e: any) {
       this.log.error(`schema: ${e?.message || e}`);
+    }
+    try {
+      // Sent as-is (no replacements), so the $fn$ quoting of the function body survives.
+      for (const sql of SEAT_LIMIT_SQL) await db.query(sql);
+    } catch (e: any) {
+      this.log.error(`schema (seats): ${e?.message || e}`);
     }
   }
 
@@ -91,7 +125,9 @@ async create(createGroupDto: CreateGroupDto, center_id?: number): Promise<GroupM
     if (!supportTeacher) throw new NotFoundException('Support teacher topilmadi');
   }
 
-  if (createGroupDto.subject === 'english' && !createGroupDto.level_id) {
+  // Single/double/triple are sold by price, so a level is optional for them.
+  const smallGroup = !!GROUP_SEATS[createGroupDto.group_type || ''];
+  if (createGroupDto.subject === 'english' && !createGroupDto.level_id && !smallGroup) {
     throw new BadRequestException('Ingliz tili guruhi uchun levelni tanlang');
   }
   if (createGroupDto.subject === 'other') createGroupDto.level_id = undefined;
@@ -320,6 +356,14 @@ async create(createGroupDto: CreateGroupDto, center_id?: number): Promise<GroupM
       const level = await this.levelModel.findByPk(updateGroupDto.level_id);
       if (!level) {
         throw new NotFoundException('Level topilmadi');
+      }
+    }
+
+    const seats = GROUP_SEATS[(updateGroupDto as any).group_type];
+    if (seats) {
+      const taken = await this.groupStudentModel.count({ where: { group_id: id, left_date: null } });
+      if (taken > seats) {
+        throw new BadRequestException(`Guruhda ${taken} ta oʻquvchi bor, bu turda esa ${seats} ta oʻrin. Avval ortiqchalarini boshqa guruhga oʻtkazing`);
       }
     }
 

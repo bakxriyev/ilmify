@@ -65,6 +65,10 @@ export class GroupModel extends Model {
   @Column({ type: DataType.STRING(20), allowNull: true })
   subject: string;
 
+  /** 'group' is an ordinary class; single/double/triple seat exactly 1/2/3 students. */
+  @Column({ type: DataType.STRING(10), allowNull: false, defaultValue: 'group' })
+  group_type: string;
+
   // ✅ Timestamp columns (explicit definition is optional, but recommended)
   @CreatedAt
   @Column({ type: DataType.DATE, allowNull: false, defaultValue: DataType.NOW })

@@ -30,6 +30,9 @@ export class CreateParentDto {
   @IsNotEmpty()
   phone_number: string;
 
+  @ApiProperty({ required: false })
+  phone_number2?: string;
+
   @ApiProperty()
   @IsString()
   @IsNotEmpty()
@@ -50,12 +53,18 @@ export class UpdateParentDto {
   @ApiProperty({ required: false })
   phone_number?: string;
 
+  /** An empty string removes the second number. */
+  @ApiProperty({ required: false })
+  phone_number2?: string;
+
   @ApiProperty({ required: false })
   photo?: string;
 }
 
 export class UpdateParentPasswordDto {
   @ApiProperty()
+  @IsString()
+  @MinLength(4, { message: 'Parol kamida 4 belgidan iborat boʻlsin' })
   password: string;
 }
 

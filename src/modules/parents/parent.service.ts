@@ -1,7 +1,8 @@
 import { jwtSecret } from '../../config/secrets';
-import { Injectable, NotFoundException, ConflictException, UnauthorizedException } from '@nestjs/common';
+import { Injectable, NotFoundException, ConflictException, UnauthorizedException, BadRequestException, OnModuleInit, Logger } from '@nestjs/common';
 import { InjectModel } from '@nestjs/sequelize';
-import { Op } from 'sequelize';
+import { Op, literal } from 'sequelize';
+import { normalizePhone, parentPhoneSql } from '../../common/parent-phone';
 import { ParentModel } from './entities/parent.entity';
 import { ParentStudentModel } from './entities/parent-student.entity';
 import { StudentModel } from '../students/model/student.entity';
@@ -14,7 +15,46 @@ import * as jwt from 'jsonwebtoken';
 import { ParentLoginDto, CreateParentDto, UpdateParentDto, UpdateParentPasswordDto, LinkStudentDto } from './dto/parent.dto';
 
 @Injectable()
-export class ParentService {
+export class ParentService implements OnModuleInit {
+  async onModuleInit() {
+    try {
+      await this.parentModel.sequelize!.query(`ALTER TABLE parents ADD COLUMN IF NOT EXISTS phone_number2 VARCHAR(32)`);
+    } catch (e: any) {
+      new Logger('Parents').error(`schema: ${e?.message || e}`);
+    }
+  }
+
+  /** Either number, however it was typed (with or without +998, spaces). */
+  private byPhone(phone: string, exceptId?: number) {
+    const key = String(phone || '').replace(/\D/g, '').slice(-9);
+    if (key.length !== 9) return Promise.resolve(null);
+    return this.parentModel.findOne({
+      where: {
+        [Op.and]: [
+          literal(parentPhoneSql('"ParentModel"').replace(':k', `'${key}'`)),
+          ...(exceptId ? [{ id: { [Op.ne]: exceptId } }] : []),
+        ],
+      },
+      order: [['id', 'ASC']],
+    });
+  }
+
+  /** The two numbers, normalised, different from each other and not used by another parent. */
+  private async checkPhones(first: string, second: string | null, exceptId?: number) {
+    for (const [value, label] of [[first, 'Telefon raqam'], [second, 'Ikkinchi raqam']] as const) {
+      if (!value) continue;
+      if (value.replace(/\D/g, '').length < 9) throw new BadRequestException(`${label}ni toʻliq yozing: +998 90 123 45 67`);
+      if (await this.byPhone(value, exceptId)) throw new ConflictException(`${value} raqami boshqa ota-onada bor`);
+    }
+    if (second && second.replace(/\D/g, '').slice(-9) === first.replace(/\D/g, '').slice(-9)) {
+      throw new BadRequestException('Ikkala raqam bir xil. Ikkinchisiga boshqa raqam yozing');
+    }
+  }
+
+  private publicView(p: ParentModel) {
+    return { id: p.id, first_name: p.first_name, last_name: p.last_name, phone_number: p.phone_number, phone_number2: p.phone_number2, photo: p.photo };
+  }
+
   constructor(
     @InjectModel(ParentModel)
     private parentModel: typeof ParentModel,
@@ -33,9 +73,7 @@ export class ParentService {
   ) {}
 
   async login(dto: ParentLoginDto) {
-    const parent = await this.parentModel.findOne({
-      where: { phone_number: dto.phone_number },
-    });
+    const parent = await this.byPhone(dto.phone_number);
 
     if (!parent) {
       throw new UnauthorizedException('Telefon raqam yoki parol notogri');
@@ -51,7 +89,7 @@ export class ParentService {
       { expiresIn: '7d' },
     );
 
-    return { access_token, parent: { id: parent.id, first_name: parent.first_name, last_name: parent.last_name, phone_number: parent.phone_number, photo: parent.photo } };
+    return { access_token, parent: this.publicView(parent) };
   }
 
   async findAll(search?: string, center_id?: number, page: number = 1, limit: number = 20) {
@@ -62,6 +100,7 @@ export class ParentService {
         { first_name: { [Op.iLike]: `%${search}%` } },
         { last_name: { [Op.iLike]: `%${search}%` } },
         { phone_number: { [Op.iLike]: `%${search}%` } },
+        { phone_number2: { [Op.iLike]: `%${search}%` } },
       ];
     }
     const offset = (page - 1) * limit;
@@ -101,10 +140,11 @@ export class ParentService {
   }
 
   async create(dto: CreateParentDto) {
-    const existing = await this.parentModel.findOne({ where: { phone_number: dto.phone_number } });
-    if (existing) throw new ConflictException('Bu telefon raqam bilan ota-ona allaqachon mavjud');
+    const phone_number = normalizePhone(dto.phone_number);
+    const phone_number2 = normalizePhone(dto.phone_number2) || null;
+    await this.checkPhones(phone_number, phone_number2);
 
-    return this.parentModel.create({ ...dto });
+    return this.parentModel.create({ ...dto, phone_number, phone_number2 });
   }
 
   async getChildren(parentId: number) {
@@ -149,8 +189,24 @@ export class ParentService {
   async update(id: number, dto: UpdateParentDto) {
     const parent = await this.parentModel.findByPk(id);
     if (!parent) throw new NotFoundException('Ota-ona topilmadi');
-    await parent.update(dto);
-    return { id: parent.id, first_name: parent.first_name, last_name: parent.last_name, phone_number: parent.phone_number, photo: parent.photo };
+    const changes: Record<string, any> = {};
+    for (const key of ['first_name', 'last_name'] as const) {
+      if (dto[key] === undefined) continue;
+      const value = String(dto[key]).trim();
+      if (!value && key === 'first_name') throw new BadRequestException('Ismni yozing');
+      changes[key] = value;
+    }
+    if (dto.photo) changes.photo = dto.photo;
+    if (dto.phone_number !== undefined || dto.phone_number2 !== undefined) {
+      const first = dto.phone_number !== undefined ? normalizePhone(dto.phone_number) : parent.phone_number;
+      const second = dto.phone_number2 !== undefined ? normalizePhone(dto.phone_number2) || null : parent.phone_number2;
+      if (!first) throw new BadRequestException('Telefon raqamni yozing');
+      await this.checkPhones(first, second, id);
+      changes.phone_number = first;
+      changes.phone_number2 = second;
+    }
+    await parent.update(changes);
+    return this.publicView(parent);
   }
 
   async updatePassword(id: number, dto: UpdateParentPasswordDto) {

@@ -93,10 +93,13 @@ class Account:
                     return user
             except (ValueError, errors.UsernameNotOccupiedError, errors.UsernameInvalidError):
                 pass
-        phone = "".join(c for c in str(person.get("phone") or "") if c.isdigit())
-        if len(phone) == 9:
-            phone = "998" + phone
-        if phone:
+        # A parent may have two numbers ("first,second"): the chat's owner is on one of them.
+        for raw in str(person.get("phone") or "").split(","):
+            phone = "".join(c for c in raw if c.isdigit())
+            if len(phone) == 9:
+                phone = "998" + phone
+            if not phone:
+                continue
             result = await self.client(
                 ImportContactsRequest([InputPhoneContact(client_id=0, phone="+" + phone, first_name=person.get("name") or "Ilmify", last_name="")])
             )

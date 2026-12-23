@@ -67,15 +67,18 @@ async function bootstrap() {
   // uploads papkasini public qilish
   app.use('/uploads', express.static(join(process.cwd(), 'uploads')));
 
-  // The live map page, opened inside the student site and the phone app. It holds no data itself:
-  // the app around it makes the requests. Built from ./live-map, file names change with content.
-  app.use(
-    '/live-map/view',
-    compression(),
-    express.static(join(process.cwd(), 'public', 'live-map'), {
-      setHeaders: (res, path) => res.setHeader('Cache-Control', /-[A-Z0-9]{8}\./.test(path) ? 'public, max-age=31536000, immutable' : 'no-cache'),
-    }),
-  );
+  // Pages opened inside the student site and the phone app: the live map (built from ./live-map) and
+  // the speaking rooms (./speaking-room). They hold no data themselves: the app around them signs
+  // the requests. File names change with content.
+  for (const [url, dir] of [['/live-map/view', 'live-map'], ['/speaking/view', 'speaking-room']]) {
+    app.use(
+      url,
+      compression(),
+      express.static(join(process.cwd(), 'public', dir), {
+        setHeaders: (res, path) => res.setHeader('Cache-Control', /-[A-Z0-9]{8}\./.test(path) ? 'public, max-age=31536000, immutable' : 'no-cache'),
+      }),
+    );
+  }
 
   // API docs expose every route; keep them off in production unless asked for.
   if (process.env.NODE_ENV !== 'production' || process.env.ENABLE_SWAGGER === 'true') {

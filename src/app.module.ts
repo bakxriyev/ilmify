@@ -121,6 +121,7 @@ import { MockModule } from './modules/mock/mock.module';
 import { VisitsModule } from './modules/visits/visits.module';
 import { PushModule } from './modules/push/push.module';
 import { LiveMapModule } from './modules/live-map/live-map.module';
+import { SpeakingModule } from './modules/speaking/speaking.module';
 import { IntakeModule } from './modules/intake/intake.module';
 import { AutoCallModule } from './modules/auto-call/auto-call.module';
 /**
@@ -226,7 +227,8 @@ function runsCronJobs(): boolean {
     EducationCenterModule,
     TelegramModule,
     TelegramBotModule,
-    AutoNotificationModule,
+    AutoNotificationModule,
+
 
     AutoCallModule,
     SmsModule,
@@ -253,6 +255,7 @@ function runsCronJobs(): boolean {
     VisitsModule,
     PushModule,
     LiveMapModule,
+    SpeakingModule,
   ],
   controllers: [
   ],

@@ -270,6 +270,8 @@ const LEARNER_WRITABLE = [
   'visits', 'push',
   // Their own place on the group's live map (students only, checked in LiveMapService).
   'live-map',
+  // Speaking rooms: their gender, entry ticket (students only, checked in SpeakingService).
+  'speaking',
 ];
 
 function area(path: string): string {

@@ -20,5 +20,5 @@
     "forceConsistentCasingInFileNames": false,
     "noFallthroughCasesInSwitch": false
   },
-  "exclude": ["node_modules", "dist", "live-map", "public"]
+  "exclude": ["node_modules", "dist", "live-map", "speaking-room", "public"]
 }

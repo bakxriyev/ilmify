@@ -26,7 +26,7 @@ export class CreateEducationCenterDto {
   @IsNumber() @IsOptional() @Min(1)
   tariff_duration?: number;
 
-  @ApiPropertyOptional({ description: 'coins, online_payments, cd_mock, english_ui, homework_mode (off | simple | units)' })
+  @ApiPropertyOptional({ description: 'coins, online_payments, cd_mock, english_ui, speaking, homework_mode (off | simple | units)' })
   @IsOptional()
   features?: Record<string, any>;
 

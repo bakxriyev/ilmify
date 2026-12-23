@@ -12,6 +12,10 @@ export interface CenterFeatures {
   cd_mock: boolean;
   /** English-language center: the student's web and app interface is in English. */
   english_ui: boolean;
+  /** Speaking rooms: the super admin opens the module for a center, */
+  speaking: boolean;
+  /** and the center's own admin may switch it off and on again. Students get it when both are on. */
+  speaking_on: boolean;
   homework_mode: HomeworkMode;
   /** Coins a student earns for a unit's homework done at 100%. */
   unit_coins: number;
@@ -25,6 +29,8 @@ export const FEATURE_DEFAULTS: CenterFeatures = {
   online_payments: true,
   cd_mock: false,
   english_ui: false,
+  speaking: false,
+  speaking_on: true,
   homework_mode: 'off',
   unit_coins: 100,
   unlock_percent: 80,
@@ -56,6 +62,8 @@ export class FeaturesService extends SqlService {
       online_payments: f.online_payments === undefined ? FEATURE_DEFAULTS.online_payments : !!f.online_payments,
       cd_mock: f.cd_mock === undefined ? FEATURE_DEFAULTS.cd_mock : !!f.cd_mock,
       english_ui: f.english_ui === undefined ? FEATURE_DEFAULTS.english_ui : !!f.english_ui,
+      speaking: f.speaking === undefined ? FEATURE_DEFAULTS.speaking : !!f.speaking,
+      speaking_on: f.speaking_on === undefined ? FEATURE_DEFAULTS.speaking_on : !!f.speaking_on,
       homework_mode: MODES.includes(f.homework_mode) ? f.homework_mode : FEATURE_DEFAULTS.homework_mode,
       unit_coins: Number.isFinite(Number(f.unit_coins)) && Number(f.unit_coins) >= 0 ? Math.min(100000, Math.round(Number(f.unit_coins))) : FEATURE_DEFAULTS.unit_coins,
       unlock_percent: Number.isFinite(Number(f.unlock_percent)) ? Math.max(0, Math.min(100, Math.round(Number(f.unlock_percent)))) : FEATURE_DEFAULTS.unlock_percent,
@@ -66,7 +74,7 @@ export class FeaturesService extends SqlService {
   static clean(patch: any): Partial<CenterFeatures> {
     const out: Partial<CenterFeatures> = {};
     if (!patch || typeof patch !== 'object') return out;
-    for (const k of ['coins', 'online_payments', 'cd_mock', 'english_ui'] as const) if (k in patch) out[k] = !!patch[k];
+    for (const k of ['coins', 'online_payments', 'cd_mock', 'english_ui', 'speaking', 'speaking_on'] as const) if (k in patch) out[k] = !!patch[k];
     if ('homework_mode' in patch) {
       if (!MODES.includes(patch.homework_mode)) throw new BadRequestException('Uy ishi rejimi noto‘g‘ri');
       out.homework_mode = patch.homework_mode;

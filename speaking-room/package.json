@@ -1,0 +1,12 @@
+{
+  "name": "ilmify-speaking-room",
+  "private": true,
+  "description": "The speaking rooms page. `npm run build` writes ../public/speaking-room, which the backend serves.",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "socket.io-client": "^4.8.3"
+  }
+}

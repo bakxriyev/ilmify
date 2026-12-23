@@ -4,15 +4,14 @@ signing a Telegram account in, and making one voice call that reads a text aloud
 
 It keeps no database: the backend stores the account's session (encrypted) and sends it with each
 request. Needs CALLER_SECRET (and optionally CALLER_PORT) in the environment or in ../.env.
+The voice is set up in voice.py (ELEVENLABS_API_KEY is optional).
 """
 import asyncio
 import logging
 import os
-import tempfile
 import time
 from pathlib import Path
 
-import edge_tts
 from aiohttp import web
 from pytgcalls import PyTgCalls
 from pytgcalls.exceptions import CallBusy, CallDeclined, CallDiscarded, TimedOutAnswer
@@ -22,10 +21,11 @@ from telethon.sessions import StringSession
 from telethon.tl.functions.contacts import ImportContactsRequest
 from telethon.tl.types import InputPhoneContact
 
+from voice import speak
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("caller")
 
-VOICES = {"female": "uz-UZ-MadinaNeural", "male": "uz-UZ-SardorNeural"}
 RING_SECONDS = 35
 MAX_TALK_SECONDS = 180
 
@@ -133,15 +133,6 @@ async def account_of(body: dict) -> Account:
     return current
 
 
-async def speak(text: str, voice: str) -> str:
-    handle, path = tempfile.mkstemp(suffix=".mp3", prefix="call_")
-    os.close(handle)
-    # Said twice: the first seconds are often lost while the person lifts the phone.
-    spoken = f"Assalomu alaykum. {text} . . . Takrorlayman. {text} . . . Xayr, salomat bo'ling."
-    await edge_tts.Communicate(spoken, VOICES.get(voice, VOICES["female"]), rate="-5%").save(path)
-    return path
-
-
 async def ring(account: Account, user_id: int, path: str) -> dict:
     account.ended[user_id] = asyncio.Event()
     try:
@@ -175,7 +166,7 @@ async def call(body: dict) -> dict:
     user = await account.find(body["person"])
     if user is None:
         return {"status": "not_found", "detail": "Telegramda topilmadi (raqami yopiq yoki boshqa)"}
-    path = await speak(body["text"], body.get("voice", "female"))
+    path = await speak(body["text"], body.get("voice", "female"), env)
     try:
         return await ring(account, user.id, path)
     finally:

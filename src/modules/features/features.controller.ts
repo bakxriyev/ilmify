@@ -11,7 +11,7 @@ export class FeaturesController {
   /** The caller's center: which parts of the apps to show. */
   @Get('me')
   me(@Req() req: any) {
-    return this.svc.get(this.svc.who(req).centerId);
+    return this.svc.mine(this.svc.who(req).centerId);
   }
 
   /** Center admin: coins per unit and the unlock percent. */

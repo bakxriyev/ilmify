@@ -18,3 +18,7 @@ EOF
 
 # demo seed logins (passwords of demo accounts)
 scripts/demo/*-logins.csv
+
+# voiced call texts
+caller/tts-cache/
+caller/__pycache__/

@@ -118,6 +118,8 @@ import { CoinLedgerModule } from './modules/coins/coins.module';
 import { HomeworkModule } from './modules/homework/homework.module';
 import { LmsModule } from './modules/lms/lms.module';
 import { MockModule } from './modules/mock/mock.module';
+import { VisitsModule } from './modules/visits/visits.module';
+import { PushModule } from './modules/push/push.module';
 import { IntakeModule } from './modules/intake/intake.module';
 import { AutoCallModule } from './modules/auto-call/auto-call.module';
 /**
@@ -247,6 +249,8 @@ function runsCronJobs(): boolean {
     LmsModule,
     MockModule,
     IntakeModule,
+    VisitsModule,
+    PushModule,
   ],
   controllers: [
   ],

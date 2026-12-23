@@ -251,6 +251,8 @@ const ADMIN_AREAS = [
  *  units, coins, mock scoring), chat and notifications. */
 const TEACHER_WRITABLE = [
   'attendances', 'teacher-attendance', 'chat', 'notifications', 'homework', 'lms', 'coins', 'mock', 'api/user-devices',
+  // Their own visit mark and phone notifications.
+  'visits', 'push',
 ];
 /** The only areas where parents and students may write. */
 const LEARNER_WRITABLE = [
@@ -264,6 +266,8 @@ const LEARNER_WRITABLE = [
   'coins', 'homework', 'lms', 'features',
   // Booking a mock and its speaking time; staff-only mock routes check roles in MockService.
   'mock',
+  // Their own visit mark and phone notifications (the reports check for an admin in VisitsService).
+  'visits', 'push',
 ];
 
 function area(path: string): string {

@@ -40,6 +40,15 @@ export class FeaturesService extends SqlService {
     super(db);
   }
 
+  /** What the apps read: the switches and the center's branches, so a group can show where it meets. */
+  async mine(centerId: number) {
+    const [f, branches] = await Promise.all([
+      this.get(centerId),
+      this.q(`SELECT id, name FROM center_branches WHERE center_id = :c ORDER BY is_main DESC, sort_order, id`, { c: centerId }),
+    ]);
+    return { ...f, branches };
+  }
+
   static merge(raw: any): CenterFeatures {
     const f = { ...(raw && typeof raw === 'object' ? raw : {}) };
     return {

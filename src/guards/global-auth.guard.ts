@@ -268,6 +268,8 @@ const LEARNER_WRITABLE = [
   'mock',
   // Their own visit mark and phone notifications (the reports check for an admin in VisitsService).
   'visits', 'push',
+  // Their own place on the group's live map (students only, checked in LiveMapService).
+  'live-map',
 ];
 
 function area(path: string): string {

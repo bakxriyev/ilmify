@@ -1,0 +1,13 @@
+{
+  "name": "ilmify-live-map",
+  "private": true,
+  "description": "The live map page. `npm run build` writes ../public/live-map, which the backend serves.",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "maplibre-gl": "^6.23.1",
+    "three": "^0.188.0"
+  }
+}

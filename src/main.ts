@@ -8,6 +8,7 @@ import { ConfigService } from '@nestjs/config';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { BadRequestException, ValidationPipe, ForbiddenException } from '@nestjs/common';
 import { ExceptionHandlerFilter } from './filters/exception-handler';
+import compression from 'compression';
 import * as express from 'express';
 import * as jwt from 'jsonwebtoken';
 import { join } from 'path';
@@ -65,6 +66,16 @@ async function bootstrap() {
 
   // uploads papkasini public qilish
   app.use('/uploads', express.static(join(process.cwd(), 'uploads')));
+
+  // The live map page, opened inside the student site and the phone app. It holds no data itself:
+  // the app around it makes the requests. Built from ./live-map, file names change with content.
+  app.use(
+    '/live-map/view',
+    compression(),
+    express.static(join(process.cwd(), 'public', 'live-map'), {
+      setHeaders: (res, path) => res.setHeader('Cache-Control', /-[A-Z0-9]{8}\./.test(path) ? 'public, max-age=31536000, immutable' : 'no-cache'),
+    }),
+  );
 
   // API docs expose every route; keep them off in production unless asked for.
   if (process.env.NODE_ENV !== 'production' || process.env.ENABLE_SWAGGER === 'true') {

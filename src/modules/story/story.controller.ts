@@ -57,7 +57,8 @@ export class StoryController {
   @UseInterceptors(upload)
   createStory(@Req() req: any, @UploadedFile() file: Express.Multer.File, @Body() dto: CreateStoryDto) {
     assertAdmin(req);
-    if (!file) throw new BadRequestException('Rasm yoki video majburiy');
+    if (!file && dto.instagram_url?.trim()) return this.storyService.createInstagram(dto, req.center_id);
+    if (!file) throw new BadRequestException('Rasm, video yoki Instagram havolasi majburiy');
     return this.storyService.createStory({ ...dto, media_url: file.filename }, req.center_id);
   }
 
@@ -91,8 +92,8 @@ export class StoryController {
   }
 
   @Get()
-  getAll(@Req() req: any, @Query('page') page?: string, @Query('limit') limit?: string) {
-    return this.storyService.getAllStories(viewer(req), page ? Number(page) : undefined, limit ? Number(limit) : undefined, req.center_id);
+  getAll(@Req() req: any, @Query('page') page?: string, @Query('limit') limit?: string, @Query('ig') ig?: string) {
+    return this.storyService.getAllStories(viewer(req), page ? Number(page) : undefined, limit ? Number(limit) : undefined, req.center_id, ig === '1');
   }
 
   @Get(':id')

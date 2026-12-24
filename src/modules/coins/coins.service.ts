@@ -265,6 +265,89 @@ export class CoinsService extends SqlService implements OnModuleInit {
     }));
   }
 
+  /**
+   * "Reyting": the whole center, one branch, or one group, by coins earned (what was spent in the
+   * market does not push anybody down). Only people who study now: a trial or a former student is not
+   * in it. The caller's own place comes separately, so it is known even below the first hundred.
+   */
+  async ranking(req: any, query: any) {
+    const { kind, id, centerId } = this.who(req);
+    if (!centerId) throw new BadRequestException('Markaz tanlanmagan');
+    const learner = kind === 'student' || kind === 'parent';
+    const me = kind === 'student' ? id : kind === 'parent' || Number(query?.student_id) ? (await this.resolveStudent(req, query?.student_id)).studentId : 0;
+
+    const branches = await this.q(`SELECT id::int AS id, name FROM center_branches WHERE center_id = :c ORDER BY is_main DESC, sort_order, id`, { c: centerId });
+    const mine = me
+      ? await this.q(
+          `SELECT g.id::int AS id, g.name, g.branch_id::int AS branch_id FROM group_students gs JOIN groups g ON g.id = gs.group_id
+            WHERE gs.student_id = :s AND gs.left_date IS NULL AND NOT COALESCE(gs.is_trial, FALSE) AND g.center_id = :c ORDER BY gs.id DESC`,
+          { s: me, c: centerId },
+        )
+      : [];
+    const groups = learner || me
+      ? mine
+      : await this.q(
+          `SELECT id::int AS id, name, branch_id::int AS branch_id FROM groups WHERE center_id = :c AND closed_at IS NULL ${kind === 'teacher' ? 'AND (teacher_id = :t OR support_teacher_id = :t)' : ''} ORDER BY name`,
+          { c: centerId, t: id },
+        );
+
+    let scope = ['all', 'branch', 'group'].includes(query?.scope) ? (query.scope as 'all' | 'branch' | 'group') : 'all';
+    let branch = 0;
+    let group = 0;
+    if (scope === 'branch') {
+      branch = Number(query?.branch_id) || mine[0]?.branch_id || branches[0]?.id || 0;
+      if (branch && !branches.some((b) => b.id === branch)) throw new NotFoundException('Filial topilmadi');
+      if (!branch) scope = 'all';
+    } else if (scope === 'group') {
+      group = Number(query?.group_id) || groups[0]?.id || 0;
+      if (group) await this.assertGroup(req, group);
+    }
+
+    const rows =
+      scope === 'group' && !group
+        ? []
+        : await this.q(
+            `WITH people AS (
+               SELECT gs.student_id AS id, (ARRAY_AGG(g.name ORDER BY gs.id DESC))[1] AS group_name
+                 FROM group_students gs JOIN groups g ON g.id = gs.group_id
+                WHERE g.center_id = :c AND gs.left_date IS NULL AND NOT COALESCE(gs.is_trial, FALSE)
+                  ${scope === 'group' ? 'AND g.id = :g' : scope === 'branch' ? 'AND g.branch_id = :b' : ''}
+                GROUP BY gs.student_id
+             ), scored AS (
+               SELECT s.id::int AS id, s.first_name, s.last_name, s.photo, p.group_name,
+                      GREATEST(0, FLOOR(COALESCE((SELECT SUM(l.delta) FROM coin_ledger l WHERE l.student_id = s.id AND l.center_id = :c AND l.ref_type NOT IN ('order', 'order_refund')), 0)))::int AS score
+                 FROM people p JOIN students s ON s.id = p.id AND s.center_id = :c
+             ), placed AS (
+               SELECT scored.*, (RANK() OVER (ORDER BY score DESC))::int AS place, (ROW_NUMBER() OVER (ORDER BY score DESC, first_name, id))::int AS n, (COUNT(*) OVER ())::int AS total FROM scored
+             )
+             SELECT * FROM placed WHERE n <= 100 OR id = :me ORDER BY n`,
+            { c: centerId, g: group, b: branch, me },
+          );
+    const shape = (r: any) => ({
+      // Nobody has a place before the first coin.
+      place: r.score > 0 ? r.place : null,
+      student_id: r.id,
+      // Other people's surnames stay with their center: a learner sees the first letter.
+      first_name: r.first_name,
+      last_name: !r.last_name || r.last_name === '-' ? '' : learner && r.id !== me ? `${String(r.last_name).trim()[0]}.` : r.last_name,
+      photo: r.photo || null,
+      group: r.group_name,
+      score: r.score,
+      me: r.id === me,
+    });
+    const own = rows.find((r) => r.id === me);
+    return {
+      scope,
+      branch_id: branch || null,
+      group_id: group || null,
+      total: rows[0]?.total || 0,
+      branches: branches.map((b) => ({ ...b, mine: mine.some((g) => g.branch_id === b.id) })),
+      groups: groups.map((g) => ({ id: g.id, name: g.name })),
+      me: me ? { ...(own ? shape(own) : { place: null, score: 0 }), listed: !!own, balance: Math.max(0, Math.floor(await this.balance(me))) } : null,
+      items: rows.filter((r) => r.n <= 100).map(shape),
+    };
+  }
+
   /* ----------------------------------------------------------------- admin */
 
   async adminOrders(req: any, status?: string) {

@@ -14,6 +14,10 @@ import { Op } from 'sequelize';
 import { ChatRoomModel, ChatRoomType } from '../chat/entities/chat-room.entity';
 import { scopedBranchId, scopedCenterId } from '../../common/tenant-context';
 import { ReferralService } from '../referrals/referral.service';
+import { LeadFlowService } from '../leads/lead-flow.service';
+
+/** Several rows may exist for one student in one group; the open one is what counts, then the newest. */
+const OPEN_FIRST: any = [['left_date', 'DESC NULLS FIRST'], ['id', 'DESC']];
 
 @Injectable()
 export class GroupStudentService {
@@ -89,10 +93,11 @@ export class GroupStudentService {
 
     @InjectConnection() private readonly sequelize: Sequelize,
     private readonly referrals: ReferralService,
+    private readonly flow: LeadFlowService,
   ) {}
 
   async create(createGroupStudentDto: CreateGroupStudentDto): Promise<GroupStudentModel> {
-    await this.requireGroup(createGroupStudentDto.group_id);
+    const group = await this.requireGroup(createGroupStudentDto.group_id);
     await this.requireStudent(createGroupStudentDto.student_id);
 
     const existingRelation = await this.groupStudentModel.findOne({
@@ -100,16 +105,23 @@ export class GroupStudentService {
         group_id: createGroupStudentDto.group_id,
         student_id: createGroupStudentDto.student_id,
       },
+      // The open row first: a student may have a refused trial here and a newer one.
+      order: OPEN_FIRST,
     });
 
     if (existingRelation) {
-      if (!existingRelation.left_date) {
-        throw new ConflictException('Student is already in this group');
+      if (!existingRelation.left_date && !existingRelation.is_trial) {
+        throw new ConflictException('Bu o‘quvchi shu guruhda o‘qiydi');
       }
       const joinedDate = createGroupStudentDto.joined_date
         ? new Date(createGroupStudentDto.joined_date)
         : new Date();
-      await existingRelation.update({ joined_date: joinedDate, left_date: null });
+      // A trial (waiting or refused) becomes a place in the group, never a second row or an error.
+      await this.sequelize.transaction(async (transaction) => {
+        await this.flow.toMember(existingRelation.id, transaction);
+        await existingRelation.update({ joined_date: joinedDate }, { transaction });
+      });
+      await this.flow.moved(group.center_id, [createGroupStudentDto.student_id], true);
       return this.findOne(existingRelation.id);
     }
 
@@ -129,7 +141,7 @@ export class GroupStudentService {
       });
     }
 
-    this.referrals.touch(scopedCenterId());
+    await this.flow.moved(group.center_id, [createGroupStudentDto.student_id], true);
     return result;
   }
 
@@ -308,16 +320,18 @@ export class GroupStudentService {
     const groupStudent = await this.findOne(id);
     await groupStudent.update({ left_date: new Date() });
     await StudentModel.update({ group_id: null }, { where: { id: groupStudent.student_id } });
+    await this.flow.moved(groupStudent.group.center_id, [groupStudent.student_id]);
   }
 
   async removeByGroupAndStudent(groupId: number, studentId: number): Promise<void> {
-    await this.requireGroup(groupId);
+    const group = await this.requireGroup(groupId);
     await this.requireStudent(studentId);
     const groupStudent = await this.groupStudentModel.findOne({
       where: {
         group_id: groupId,
         student_id: studentId,
       },
+      order: OPEN_FIRST,
     });
 
     if (!groupStudent) {
@@ -326,6 +340,7 @@ export class GroupStudentService {
 
     await groupStudent.update({ left_date: new Date() });
     await StudentModel.update({ group_id: null }, { where: { id: studentId } });
+    await this.flow.moved(group.center_id, [studentId]);
   }
 
   async bulkAddStudentsToGroup(
@@ -336,11 +351,11 @@ export class GroupStudentService {
     if (!studentIds || studentIds.length === 0) {
       throw new BadRequestException('studentIds array is required');
     }
-    await this.requireGroup(groupId);
+    const group = await this.requireGroup(groupId);
     const uniqueIds = await this.requireStudents(studentIds);
     const joinDate = joined_date ? new Date(joined_date) : new Date();
 
-    return this.sequelize.transaction(async (transaction) => {
+    const added = await this.sequelize.transaction(async (transaction) => {
       const results = [];
       for (const studentId of uniqueIds) {
         const existing = await this.groupStudentModel.findOne({
@@ -348,6 +363,7 @@ export class GroupStudentService {
             group_id: groupId,
             student_id: studentId,
           },
+          order: OPEN_FIRST,
           transaction,
         });
 
@@ -358,18 +374,21 @@ export class GroupStudentService {
             joined_date: joinDate,
           }, { transaction });
           results.push(created);
-        } else if (existing.left_date) {
-          await existing.update({ joined_date: joinDate, left_date: null }, { transaction });
-          results.push(existing);
+        } else if (existing.left_date || existing.is_trial) {
+          await this.flow.toMember(existing.id, transaction);
+          await existing.update({ joined_date: joinDate }, { transaction });
+          results.push(await existing.reload({ transaction }));
         }
       }
       return results;
     });
+    await this.flow.moved(group.center_id, added.map((r) => r.student_id), true);
+    return added;
   }
 
   async bulkRemoveStudentsFromGroup(groupId: number, studentIds: number[]): Promise<void> {
     if (!studentIds || studentIds.length === 0) return;
-    await this.requireGroup(groupId);
+    const group = await this.requireGroup(groupId);
     const uniqueIds = await this.requireStudents(studentIds);
 
     await this.sequelize.transaction(async (transaction) => {
@@ -390,6 +409,7 @@ export class GroupStudentService {
         { where: { id: { [Op.in]: uniqueIds }, group_id: groupId }, transaction },
       );
     });
+    await this.flow.moved(group.center_id, uniqueIds);
   }
 
   async findAllTrial() {
@@ -418,8 +438,13 @@ export class GroupStudentService {
 
   async confirmTrial(id: number) {
     const relation = await this.findOne(id);
-    await relation.update({ is_trial: false, left_date: null });
-    this.referrals.touch(scopedCenterId());
+    if (relation.is_trial) {
+      await this.sequelize.transaction(async (transaction) => {
+        await this.flow.toMember(id, transaction);
+        await StudentModel.update({ group_id: relation.group_id, isActive: true } as any, { where: { id: relation.student_id }, transaction });
+      });
+      await this.flow.moved(relation.group.center_id, [relation.student_id], true);
+    }
     return { message: 'Student to\'liq a\'zoga aylandi', data: await this.findOne(id) };
   }
 
@@ -520,6 +545,7 @@ export class GroupStudentService {
 
         const targetRelation = await this.groupStudentModel.findOne({
           where: { group_id: toGroupId, student_id: studentId },
+          order: OPEN_FIRST,
           transaction,
         });
         if (targetRelation && !targetRelation.left_date) {
@@ -541,7 +567,9 @@ export class GroupStudentService {
 
         // 2. Yangi guruhga qo'shilgan sana bilan qo'shish
         if (targetRelation) {
-          await targetRelation.update({ joined_date: joinDate, left_date: null }, { transaction });
+          if (relation.is_trial) await this.flow.toTrial(targetRelation.id, transaction);
+          else await this.flow.toMember(targetRelation.id, transaction);
+          await targetRelation.update({ joined_date: joinDate }, { transaction });
         } else {
           await this.groupStudentModel.create({
             group_id: toGroupId,
@@ -611,6 +639,7 @@ export class GroupStudentService {
         transferred++;
       }
     });
+    await this.flow.moved(fromGroup.center_id, activeRelations.map((r) => r.student_id));
 
     return {
       message: `${transferred} ta student "${fromGroup.name}" guruhidan "${toGroup.name}" guruhiga muvaffaqiyatli ko'chirildi`,

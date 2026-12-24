@@ -13,6 +13,7 @@ import { GroupModel } from '../groups/model/group.entity';
 import { TeacherModel } from '../teachers/model/teacher.model';
 import { LevelModel } from '../level/model/level.entity';
 import { GroupStudentModel } from '../group_student_model';
+import { LeadFlowService } from '../leads/lead-flow.service';
 import { TransferHistoryModel } from './model/transfer-history.entity';
 import { AttendanceModel } from '../attendence/model/attendence.entity';
 import { StudentAnswerModel } from '../student-answer/model/student-answer.entity';
@@ -66,6 +67,7 @@ export class StudentService {
     private userDeviceModel: typeof UserDeviceModel,
 
     @InjectConnection() private sequelize: Sequelize,
+    private readonly flow: LeadFlowService,
   ) {}
 
   private async checkStudentLimit(center_id: number) {
@@ -798,18 +800,23 @@ export class StudentService {
 
       const targetRelation = await GroupStudentModel.findOne({
         where: { group_id: to_group_id, student_id },
+        order: [['left_date', 'DESC NULLS FIRST'], ['id', 'DESC']] as any,
         transaction,
       });
       if (targetRelation) {
         if (!targetRelation.left_date) {
           throw new BadRequestException('Student allaqachon bu guruhda');
         }
-        await targetRelation.update({ joined_date: joinDate, left_date: null }, { transaction });
+        if (existingRelation.is_trial) await this.flow.toTrial(targetRelation.id, transaction);
+        else await this.flow.toMember(targetRelation.id, transaction);
+        await targetRelation.update({ joined_date: joinDate }, { transaction });
       } else {
         await GroupStudentModel.create({
           group_id: to_group_id,
           student_id,
           joined_date: joinDate,
+          // A trial moved to another group is still a trial there: nobody has accepted it yet.
+          is_trial: existingRelation.is_trial || false,
         }, { transaction });
       }
 
@@ -866,6 +873,7 @@ export class StudentService {
         transferred_at: new Date(),
       }, { transaction });
     });
+    await this.flow.moved(student.center_id, [student_id]);
 
     return {
       message: 'Student muvaffaqiyatli ko\'chirildi',
@@ -901,13 +909,18 @@ export class StudentService {
           transaction,
         });
         if (!existing) {
-          await GroupStudentModel.create({
+          const copy = await GroupStudentModel.create({
             group_id: gs.group_id,
             student_id: main_student_id,
             joined_date: gs.joined_date,
             left_date: gs.left_date,
             is_trial: gs.is_trial,
           }, { transaction });
+          await this.sequelize.query(
+            `UPDATE group_students n SET trial_status = o.trial_status, trial_note = o.trial_note, trial_admin_note = o.trial_admin_note, trial_decided_at = o.trial_decided_at, trial_decided_by = o.trial_decided_by
+               FROM group_students o WHERE o.id = :o AND n.id = :n`,
+            { replacements: { o: gs.id, n: copy.id }, transaction },
+          );
         } else if (!existing.left_date && gs.left_date) {
           await existing.update({ left_date: gs.left_date }, { transaction });
         }
@@ -1007,6 +1020,10 @@ export class StudentService {
         { student_id: main_student_id },
         { where: { student_id: secondary_student_id, user_type: 'student' }, transaction },
       );
+
+      // The lead they came from, and whoever invited them, now point at the account that stays.
+      await this.sequelize.query(`UPDATE leads SET student_id = :m WHERE student_id = :s`, { replacements: { m: main_student_id, s: secondary_student_id }, transaction });
+      await this.sequelize.query(`UPDATE referrals SET student_id = :m WHERE student_id = :s AND referrer_id <> :m`, { replacements: { m: main_student_id, s: secondary_student_id }, transaction });
 
       // 11. Qo'shiladigan studentni o'chirish
       await GroupStudentModel.destroy({ where: { student_id: secondary_student_id }, transaction });

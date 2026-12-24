@@ -1,5 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/sequelize';
+import { literal, Op } from 'sequelize';
+import { scopedCenterId } from '../../common/tenant-context';
 import { StudentCoinsModel } from './entities/student-coin.entity';
 import { TeacherCoinLogModel } from './entities/teacher-coin-log.entity';
 import { TaskCoinLogModel } from './entities/task-coin-log.entity';
@@ -114,11 +116,15 @@ export class StudentCoinsService {
   }
 
   // LEADERBOARD
+  /** For app versions before /coins/ranking: the caller's own center, by coins (`scores` is no longer written). */
   async leaderboard() {
-    return this.studentRepo.findAll({
-      order: [['scores', 'DESC']],
+    const center = scopedCenterId();
+    const rows = await this.studentRepo.findAll({
+      where: center ? { student_id: { [Op.in]: literal(`(SELECT id FROM students WHERE center_id = ${Number(center)})`) } } : {},
+      order: [['coins', 'DESC']],
       limit: 50,
-    });
+    } as any);
+    return rows.map((r) => ({ ...(r.toJSON() as any), scores: Math.max(Number(r.scores) || 0, Number(r.coins) || 0) }));
   }
 
   // TEACHER HISTORY

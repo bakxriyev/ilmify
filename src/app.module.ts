@@ -60,6 +60,7 @@ import { DashboardModule } from './modules/dashboard/dashboard.module';
 import { PaymentModule } from './modules/payments/payment.module';
 import { PaymentModel } from './modules/payments/entities/payment.entity';
 import { LeadModule } from './modules/leads/lead.module';
+import { LeadFlowModule } from './modules/leads/lead-flow.module';
 import { LeadModel } from './modules/leads/entities/lead.entity';
 import { LeadSourceModule } from './modules/lead-sources/lead-source.module';
 import { LeadSourceModel } from './modules/lead-sources/entities/lead-source.entity';
@@ -224,6 +225,7 @@ function runsCronJobs(): boolean {
     DashboardModule,
     PaymentModule,
     LeadModule,
+    LeadFlowModule,
     LeadSourceModule,
     CourseModule,
     TariffModule,

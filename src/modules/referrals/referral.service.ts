@@ -303,7 +303,8 @@ export class ReferralService extends SqlService implements OnModuleInit {
       SELECT y.*, CASE
           WHEN superseded THEN 'declined'
           WHEN member AND alive THEN 'studying'
-          WHEN lead_status = 'enrolled' AND sid IS NULL THEN 'studying'
+          -- the word "enrolled" on a lead earns nothing by itself; it only keeps what an earlier group earned
+          WHEN lead_status = 'enrolled' AND sid IS NULL AND started_at IS NOT NULL THEN 'studying'
           WHEN was_member OR started_at IS NOT NULL THEN 'left'
           WHEN lead_status IN ('not_interested', 'archived') THEN 'declined'
           WHEN trial AND alive THEN 'trial'

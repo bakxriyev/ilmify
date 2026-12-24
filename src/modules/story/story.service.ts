@@ -1,9 +1,10 @@
-import { Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { InjectModel } from '@nestjs/sequelize';
 import { StoryModel } from './entities/story.entity';
 import { StoryLikeModel } from './entities/story-like.entity';
 import { StoryViewModel } from './entities/story-view.entity';
 import { CreateStoryDto } from './dto/create-story.dto';
+import { instagramPost } from '../../common/instagram';
 
 export type Viewer = { kind: string; id: number };
 const mediaType = (name?: string | null) => (name && /\.(mp4|mov|avi|webm|ogg|m4v|3gp)$/i.test(name) ? 'video' : 'image');
@@ -26,6 +27,7 @@ export class StoryService implements OnModuleInit {
     if (!q) return;
     for (const sql of [
       `ALTER TABLE stories ADD COLUMN IF NOT EXISTS center_id INTEGER`,
+      `ALTER TABLE stories ADD COLUMN IF NOT EXISTS instagram VARCHAR(64)`,
       `ALTER TABLE stories ALTER COLUMN title SET DEFAULT ''`,
       `CREATE INDEX IF NOT EXISTS stories_center_created ON stories (center_id, "createdAt" DESC)`,
       `ALTER TABLE story_views ADD COLUMN IF NOT EXISTS viewer_type VARCHAR(16)`,
@@ -48,6 +50,7 @@ export class StoryService implements OnModuleInit {
       description: s.description,
       media_url: s.media_url,
       media_type: mediaType(s.media_url),
+      instagram: s.instagram ?? null,
       likes: likes.length,
       views: views.length,
       created_at: (s as any).createdAt,
@@ -71,13 +74,24 @@ export class StoryService implements OnModuleInit {
     return this.shape(row);
   }
 
+  /** A post or reel by its link; the picture stays on Instagram. */
+  async createInstagram(dto: CreateStoryDto, centerId?: number) {
+    const post = instagramPost(dto.instagram_url);
+    if (!post) throw new BadRequestException('Bu Instagram post havolasi emas. Postda «Havolani nusxalash»ni bosib, shu yerga qo‘ying');
+    // The same post may be linked as /p/ and as /reel/.
+    const code = post.split('/')[1];
+    if (await this.storyRepo.findOne({ where: { instagram: [`p/${code}`, `reel/${code}`] } })) throw new BadRequestException('Bu post allaqachon qo‘shilgan');
+    const row = await this.storyRepo.create({ title: (dto.title ?? '').trim(), description: dto.description ?? null, media_url: '', instagram: post, center_id: centerId ?? null } as any);
+    return this.shape(row);
+  }
+
   async updateStory(storyId: number, dto: Partial<CreateStoryDto>, fileName?: string) {
     const story = await this.storyRepo.findByPk(storyId);
     if (!story) throw new NotFoundException('Story topilmadi');
     const data: any = {};
     if (dto.title !== undefined) data.title = String(dto.title).trim();
     if (dto.description !== undefined) data.description = dto.description;
-    if (fileName) data.media_url = fileName;
+    if (fileName && !story.instagram) data.media_url = fileName;
     await story.update(data);
     return this.getStory(storyId);
   }
@@ -116,8 +130,10 @@ export class StoryService implements OnModuleInit {
   }
 
   /** Newest first. With `page` (admin panel) a paginated envelope; without it a plain list (apps). */
-  async getAllStories(v?: Viewer, page?: number, limit?: number, centerId?: number) {
+  async getAllStories(v?: Viewer, page?: number, limit?: number, centerId?: number, instagram = false) {
     const rows = await this.storyRepo.findAll({
+      // An app from before Instagram stories would show them as a broken picture, so it is not sent them.
+      where: page || instagram ? {} : { instagram: null },
       include: [StoryLikeModel, StoryViewModel],
       order: [['createdAt', 'DESC']],
     });

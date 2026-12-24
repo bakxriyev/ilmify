@@ -14,6 +14,10 @@ export class StoryModel extends Model {
   @Column({ type: DataType.STRING, allowNull: false })
   media_url: string; // video yoki photo fayl
 
+  /** `p/CODE` or `reel/CODE`: the story is an Instagram post shown in Instagram's own frame, without a file here. */
+  @Column({ type: DataType.STRING(64), allowNull: true })
+  instagram?: string | null;
+
   /** The center that posted it. Set from the admin's account; readers only ever see their own center's stories. */
   @Column({ type: DataType.INTEGER, allowNull: true })
   center_id?: number;

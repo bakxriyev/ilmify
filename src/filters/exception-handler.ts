@@ -29,7 +29,10 @@ export class ExceptionHandlerFilter implements ExceptionFilter {
                     console.error('  Body:', JSON.stringify(body).slice(0, 500));
                 }
             }
+            // What a screen needs to help with the error (e.g. whose phone it is), next to the words.
+            const extra = (exception.getResponse() as any)?.extra;
             return response.status(status).json({
+                ...(extra && typeof extra === 'object' ? { extra } : {}),
                 message: exception.message,
                 requestTime,
                 url: request.url,

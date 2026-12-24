@@ -2,7 +2,7 @@ import { Public } from '../../common/public.decorator';
 import { Controller, Get, Post, Body, Patch, Param, Delete, Query, Req, BadRequestException } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiQuery } from '@nestjs/swagger';
 import { LeadService } from './lead.service';
-import { CreateLeadDto, CreatePublicLeadDto, RegisterTrialDto } from './dto/lead.dto';
+import { CreateLeadDto, CreatePublicLeadDto, LeadGroupDto } from './dto/lead.dto';
 import { UpdateLeadDto } from './dto/lead.dto';
 import { EducationCenterService } from '../education-centers/education-center.service';
 import { LeadSourceService } from '../lead-sources/lead-source.service';
@@ -92,8 +92,14 @@ export class LeadController {
 
   @Post(':id/register-trial')
   @ApiOperation({ summary: 'Leadni probniy darsga yozish (student yaratadi, guruhga qo\'shadi)' })
-  registerTrial(@Param('id') id: string, @Body() dto: RegisterTrialDto, @Req() req?: any) {
-    return this.service.registerTrial(Number(id), dto, Number(req?.center_id));
+  registerTrial(@Param('id') id: string, @Body() dto: LeadGroupDto, @Req() req: any) {
+    return this.service.registerTrial(req, Number(id), dto);
+  }
+
+  @Post(':id/enroll')
+  @ApiOperation({ summary: 'Leadni guruhga qo‘shish (sinov darsidan keyin yoki sinovsiz)' })
+  enroll(@Param('id') id: string, @Body() dto: LeadGroupDto, @Req() req: any) {
+    return this.service.enroll(req, Number(id), dto);
   }
 
   @Delete(':id')

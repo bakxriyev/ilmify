@@ -30,7 +30,15 @@ export class UpdateLeadDto {
   @ApiPropertyOptional() contacted_at?: string;
 }
 
-export class RegisterTrialDto {
+/** A lead goes into a group, for a trial lesson or to study. */
+export class LeadGroupDto {
   @ApiProperty() group_id: number;
-  @ApiPropertyOptional() student_password?: string;
+  /** YYYY-MM-DD: the trial lesson, or the first day of study. Today when empty. */
+  @ApiPropertyOptional() date?: string;
+  @ApiPropertyOptional() note?: string;
+  /** This student is the lead: answers "the phone belongs to someone". */
+  @ApiPropertyOptional() student_id?: number;
+  @ApiPropertyOptional() first_name?: string;
+  @ApiPropertyOptional() last_name?: string;
+  @ApiPropertyOptional() phone_number?: string;
 }

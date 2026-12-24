@@ -35,6 +35,12 @@ export class CoinsController {
     return this.svc.leaderboard(req, scope, groupId);
   }
 
+  /** scope=all | branch (branch_id) | group (group_id); student_id for a parent's child. */
+  @Get('ranking')
+  ranking(@Query() query: any, @Req() req: any) {
+    return this.svc.ranking(req, query);
+  }
+
   @Get('market')
   market(@Query('student_id') studentId: string, @Req() req: any) {
     return this.svc.market(req, studentId);

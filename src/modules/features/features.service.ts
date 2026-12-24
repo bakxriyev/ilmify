@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { ModuleRef } from '@nestjs/core';
 import { InjectConnection } from '@nestjs/sequelize';
 import { Sequelize } from 'sequelize';
+import { instagramName } from '../../common/instagram';
 import { SqlService } from '../../common/sql-service';
 import { SupportBookingService } from '../support-booking/support-booking.service';
 
@@ -23,6 +24,8 @@ export interface CenterFeatures {
   unit_coins: number;
   /** A unit's homework opens only when the previous one reached this percent. */
   unlock_percent: number;
+  /** The center's public Instagram name: its latest posts open from the stories row. */
+  instagram: string | null;
 }
 
 export const FEATURE_DEFAULTS: CenterFeatures = {
@@ -36,6 +39,7 @@ export const FEATURE_DEFAULTS: CenterFeatures = {
   homework_mode: 'off',
   unit_coins: 100,
   unlock_percent: 80,
+  instagram: null,
 };
 
 const MODES: HomeworkMode[] = ['off', 'simple', 'units'];
@@ -75,6 +79,7 @@ export class FeaturesService extends SqlService {
       homework_mode: MODES.includes(f.homework_mode) ? f.homework_mode : FEATURE_DEFAULTS.homework_mode,
       unit_coins: Number.isFinite(Number(f.unit_coins)) && Number(f.unit_coins) >= 0 ? Math.min(100000, Math.round(Number(f.unit_coins))) : FEATURE_DEFAULTS.unit_coins,
       unlock_percent: Number.isFinite(Number(f.unlock_percent)) ? Math.max(0, Math.min(100, Math.round(Number(f.unlock_percent)))) : FEATURE_DEFAULTS.unlock_percent,
+      instagram: instagramName(f.instagram),
     };
   }
 
@@ -111,7 +116,18 @@ export class FeaturesService extends SqlService {
   }
 
   async set(centerId: number, patch: any): Promise<CenterFeatures> {
-    const clean = FeaturesService.clean(patch);
+    return this.write(centerId, FeaturesService.clean(patch));
+  }
+
+  /** The center's admin sets its own Instagram name; an empty one takes it off. */
+  async setInstagram(centerId: number, input: unknown): Promise<{ instagram: string | null }> {
+    const text = String(input ?? '').trim();
+    const name = text ? instagramName(text) : null;
+    if (text && !name) throw new BadRequestException('Instagram nomini to‘g‘ri kiriting. Masalan: @ilmify.edu');
+    return { instagram: (await this.write(centerId, { instagram: name })).instagram };
+  }
+
+  private async write(centerId: number, clean: Partial<CenterFeatures>): Promise<CenterFeatures> {
     const row = await this.one(
       `UPDATE education_centers
           SET features = (COALESCE(features::jsonb, '{}'::jsonb) || CAST(:p AS JSONB))::json, updated_at = NOW()

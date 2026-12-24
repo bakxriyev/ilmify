@@ -12,5 +12,10 @@ export class CreateStoryDto {
 
   @IsString()
   @IsOptional()
-  media_url?: string; 
+  media_url?: string;
+
+  /** A post or reel link instead of a file. */
+  @IsString()
+  @IsOptional()
+  instagram_url?: string;
 }

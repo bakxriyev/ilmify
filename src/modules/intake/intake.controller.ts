@@ -23,9 +23,15 @@ export class IntakeController {
     return this.svc.create(req, body);
   }
 
+  /** Into a group without a trial lesson. */
+  @Post('enroll')
+  enroll(@Req() req: any, @Body() body: any) {
+    return this.svc.enroll(req, body);
+  }
+
   @Post(':id/accept')
-  accept(@Req() req: any, @Param('id', ParseIntPipe) id: number) {
-    return this.svc.accept(req, id);
+  accept(@Req() req: any, @Param('id', ParseIntPipe) id: number, @Body() body: any) {
+    return this.svc.accept(req, id, body);
   }
 
   @Post(':id/reject')

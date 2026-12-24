@@ -20,6 +20,12 @@ export class FeaturesController {
     return this.svc.setTuning(this.svc.assertAdmin(req), body);
   }
 
+  /** Center admin: the center's Instagram name, shown in the stories row. */
+  @Patch('me/instagram')
+  instagram(@Body() body: any, @Req() req: any) {
+    return this.svc.setInstagram(this.svc.assertAdmin(req), body?.username);
+  }
+
   @SuperAdminOnly()
   @Get('centers/:id')
   center(@Param('id', ParseIntPipe) id: number) {

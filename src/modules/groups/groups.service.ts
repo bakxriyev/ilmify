@@ -4,6 +4,7 @@ import { GroupModel } from './model/group.entity';
 import { TeacherModel } from '../teachers/model/teacher.model';
 import { LevelModel } from '../level/model/level.entity';
 import { GroupStudentModel } from 'src/modules/group_student_model';
+import { LeadFlowService } from '../leads/lead-flow.service';
 import { StudentModel } from '../students/model/student.entity';
 import { CreateGroupDto, UpdateGroupDto } from './dto';
 import { QueryGroupDto } from './dto/query-group.dto';
@@ -109,6 +110,7 @@ export class GroupService implements OnModuleInit {
     @InjectConnection()
     private readonly sequelize: Sequelize,
 
+    private readonly flow: LeadFlowService,
   ) {}
 
 async create(createGroupDto: CreateGroupDto, center_id?: number): Promise<GroupModel> {
@@ -441,38 +443,35 @@ async create(createGroupDto: CreateGroupDto, center_id?: number): Promise<GroupM
   }
 
   async addStudentToGroup(groupId: number, studentId: number, joined_date?: string): Promise<GroupStudentModel> {
-    await this.findOne(groupId); // Guruh borligini tekshirish
+    const group = await this.findOne(groupId); // Guruh borligini tekshirish
 
-    // Student allaqachon guruhda faol ekanligini tekshirish
-    const existing = await this.groupStudentModel.findOne({
+    const joinDate = joined_date ? new Date(joined_date) : new Date();
+    // The open row first: a student may have a refused trial here and a newer one.
+    let row = await this.groupStudentModel.findOne({
       where: { group_id: groupId, student_id: studentId },
+      order: [['left_date', 'DESC NULLS FIRST'], ['id', 'DESC']] as any,
     });
+    if (row && !row.left_date && !row.is_trial) throw new ConflictException('Student allaqachon guruhda');
 
-    if (existing) {
-      if (!existing.left_date) {
-        throw new ConflictException('Student allaqachon guruhda');
-      }
-      // Oldin chiqib ketgan bo'lsa, qayta faollashtirish
-      const joinDate = joined_date ? new Date(joined_date) : new Date();
-      await existing.update({ joined_date: joinDate, left_date: null });
-      await StudentModel.update({ group_id: groupId }, { where: { id: studentId } });
-      return existing;
+    if (row) {
+      // Oldin chiqib ketgan yoki sinov darsida bo'lsa, shu yozuv to'liq a'zolikka aylanadi
+      await this.sequelize.transaction(async (transaction) => {
+        await this.flow.toMember(row!.id, transaction);
+        await row!.update({ joined_date: joinDate }, { transaction });
+      });
+      await row.reload();
+    } else {
+      row = await this.groupStudentModel.create({ group_id: groupId, student_id: studentId, joined_date: joinDate });
     }
-
-    const result = await this.groupStudentModel.create({
-      group_id: groupId,
-      student_id: studentId,
-      joined_date: joined_date ? new Date(joined_date) : new Date(),
-    });
-
     await StudentModel.update({ group_id: groupId }, { where: { id: studentId } });
-
-    return result;
+    await this.flow.moved((group as any).center_id, [studentId], true);
+    return row;
   }
 
   async removeStudentFromGroup(groupId: number, studentId: number): Promise<void> {
     const relation = await this.groupStudentModel.findOne({
       where: { group_id: groupId, student_id: studentId },
+      order: [['left_date', 'DESC NULLS FIRST'], ['id', 'DESC']] as any,
     });
 
     if (!relation) {
@@ -481,6 +480,8 @@ async create(createGroupDto: CreateGroupDto, center_id?: number): Promise<GroupM
 
     await relation.destroy();
     await StudentModel.update({ group_id: null }, { where: { id: studentId } });
+    const group = await this.groupModel.findByPk(groupId, { attributes: ['id', 'center_id'] });
+    await this.flow.moved(group?.center_id, [studentId]);
   }
 
   async closeGroup(id: number, closedDate: string): Promise<any> {
@@ -502,6 +503,9 @@ async create(createGroupDto: CreateGroupDto, center_id?: number): Promise<GroupM
       await gs.update({ left_date: new Date(closedDate) });
       await StudentModel.update({ group_id: null }, { where: { id: gs.student_id } });
     }
+    // Trials waiting in it go back to the admin's list, to be sent to another group.
+    await this.sequelize.query(`UPDATE group_students SET trial_note = 'Guruh yopildi' WHERE group_id = :id AND is_trial AND trial_status = 'pending'`, { replacements: { id } });
+    await this.flow.moved(existingGroup.center_id, activeStudents.map((x) => x.student_id));
 
     return this.findOne(id);
   }

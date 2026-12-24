@@ -255,6 +255,8 @@ const TEACHER_WRITABLE = [
   'visits', 'push',
   // Answering the bookings of their own time (checked in SupportBookingService).
   'support-booking',
+  // Accepting or refusing the trial students of their own groups (IntakeService; booking is for admins there).
+  'intake',
 ];
 /** The only areas where parents and students may write. */
 const LEARNER_WRITABLE = [

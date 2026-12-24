@@ -19,6 +19,10 @@ const EN = {
   'Speaking hozir yopiq': 'Speaking is closed now', 'Markazingiz bu bo‘limni vaqtincha o‘chirib qo‘ygan.': 'Your center has switched this section off for now.', 'Sizga bu bo‘lim yopilgan': 'This section is closed for you', 'Savol bo‘lsa, markaz administratoriga murojaat qiling.': 'If you have questions, ask your center’s administrator.', 'Speaking boshqa oynada ochildi': 'Speaking was opened elsewhere', 'Bir vaqtda faqat bitta joyda gaplashish mumkin.': 'You can talk in one place at a time.', 'Shu yerda ochish': 'Open here',
   'Ulanib bo‘lmadi': 'Could not connect', 'Internetni tekshirib, qayta urinib ko‘ring.': 'Check the internet and try again.', 'Suhbatingiz davom etmoqda': 'Your talk is still going on', 'Sheriklaringiz sizni kutyapti.': 'Your partners are waiting for you.', 'Suhbatga qaytish': 'Return to the talk', 'Ovozni yoqish': 'Turn the sound on', 'Aloqa yo‘q, qayta ulanmoqda…': 'No connection, trying again…', 'Tekshirish': 'Check again',
 };
+Object.assign(EN, {
+  'Ovoz sozlamalari': 'Sound settings', 'Gapirib ko‘ring: chiziq qimirlasa, mikrofon ishlayapti.': 'Say something: if the bar moves, the microphone works.', 'Karnay': 'Speaker', 'Sinov ovozini eshitish': 'Play a test sound', 'Tizim tanlagani': 'System default', 'Tayyor': 'Done',
+  'Mikrofoningizdan ovoz kelmayapti. Tekshirish': 'No sound from your microphone. Check it', 'Ovozni yoqish uchun bosing': 'Tap to turn the sound on', 'gaplashdingiz': 'talked', 'Bu mikrofon ochilmadi': 'This microphone did not open', 'mikrofoni o‘chiq': 'is muted',
+});
 let en = false;
 export const setLang = (l) => {
   en = l === 'en';

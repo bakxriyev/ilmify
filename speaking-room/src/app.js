@@ -4,6 +4,7 @@ import { setLang, t } from './i18n.js';
 import { icon } from './icons.js';
 import { Link, Media } from './rtc.js';
 import { question } from './topics.js';
+import { bless, canPick, hush, isBlocked, playing, revive, sample, speaker, voice, whenBlocked } from './voices.js';
 import FOUND from './sounds/complete.wav';
 import TICK from './sounds/pick.wav';
 
@@ -30,8 +31,8 @@ const put = (el, ...kids) => el.replaceChildren(...kids.flat().filter(Boolean));
 const haptic = (k = 'tap') => send({ t: 'haptic', k });
 const clock = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 const initials = (n) => n.split(/\s+/).slice(0, 2).map((w) => [...w][0] || '').join('').toUpperCase();
-/** Every person keeps one of six colours. */
-const HUES = [['#2f5bff', '#e6ecff'], ['#0b7f74', '#d8f4ef'], ['#b0461a', '#ffe7da'], ['#7a3fe0', '#efe6ff'], ['#b32461', '#ffe2ee'], ['#8a6400', '#fff0c9']];
+/** Every person keeps one of six colours: ink, light, and the wall behind them in a room. */
+const HUES = [['#2447d8', '#e2e9ff', '#3457e6'], ['#0a6d66', '#cff3ec', '#0c7a77'], ['#a03c14', '#ffe3d3', '#b04a22'], ['#6b33cc', '#ecdfff', '#7140d2'], ['#a51f58', '#ffdcea', '#b53068'], ['#0a5a86', '#cfeeff', '#0d74a6']];
 const hue = (id) => HUES[id % HUES.length];
 function face(p, big) {
   const [ink, bg] = hue(p.id);
@@ -50,6 +51,7 @@ const sounds = {};
 function wake() {
   audio ||= new (window.AudioContext || window.webkitAudioContext)();
   audio.resume();
+  bless(audio);
   for (const [k, url] of [['found', FOUND], ['tick', TICK]])
     sounds[k] ||= fetch(url).then((r) => r.arrayBuffer()).then((b) => audio.decodeAudioData(b)).catch(() => null);
 }
@@ -86,20 +88,25 @@ try {
   const kept = JSON.parse(localStorage.speaking || '{}');
   if ([2, 3, 4, 5].includes(kept.size)) S.size = kept.size;
   if (['any', 'male', 'female'].includes(kept.want)) S.want = kept.want;
+  S.micId = String(kept.micId || '');
+  S.outId = String(kept.outId || '');
 } catch { /* private mode */ }
 const keep = () => {
   try {
-    localStorage.speaking = JSON.stringify({ size: S.size, want: S.want });
+    localStorage.speaking = JSON.stringify({ size: S.size, want: S.want, micId: S.micId, outId: S.outId });
   } catch { /* private mode */ }
 };
 
 const media = new Media();
+media.mic = S.micId || '';
+if (S.outId && canPick()) speaker(S.outId);
 let sock = null;
 const link = new Link({
   media,
   send: (to, c, data) => sock?.emit('signal', { to, cid: c, data }),
-  onStream: (p) => tiles.get(p.id)?.attach(p.stream),
+  onStream: (p, kind) => (kind === 'audio' ? voice(p.id, p.voice) : tiles.get(p.id)?.attach(p.stream)),
   onLink: (p) => tiles.get(p.id)?.linked(p.up),
+  onGone: hush,
 });
 
 /* ------------------------------------------------------------------ socket */
@@ -279,34 +286,96 @@ const ask = (ic, title, text, extra) => [
 ];
 
 function stopMedia() {
+  hush();
   media.close();
   meter.stop();
 }
 
-/** My own voice, for the ring around my picture. */
+/** My own voice: the waves around my picture and the bar in the sound settings. */
 const meter = {
-  node: null, src: null, buf: null,
+  node: null, src: null, buf: new Float32Array(1024),
   listen(track) {
     if (!audio) return;
     this.stop();
     this.node = audio.createAnalyser();
-    this.node.fftSize = 512;
-    this.buf = new Uint8Array(512);
+    this.node.fftSize = 1024;
     this.src = audio.createMediaStreamSource(new MediaStream([track]));
     this.src.connect(this.node);
   },
+  /** 0 to about 1; null when nothing can be measured. */
   level() {
-    if (!this.node) return 0;
-    this.node.getByteTimeDomainData(this.buf);
+    if (!this.node || audio.state !== 'running') return null;
+    this.node.getFloatTimeDomainData(this.buf);
     let sum = 0;
-    for (const v of this.buf) sum += ((v - 128) / 128) ** 2;
-    return Math.sqrt(sum / this.buf.length) * 2.2;
+    for (const v of this.buf) sum += v * v;
+    return Math.sqrt(sum / this.buf.length);
   },
   stop() {
     this.src?.disconnect();
     this.node = this.src = null;
   },
 };
+/** Loudness as the eye expects it: speech fills most of the range. */
+const seen = (v) => Math.min(1, Math.sqrt(Math.max(0, v - 0.006)) * 2.1);
+
+/** Which microphone, which speaker, and whether they work. */
+async function soundSheet() {
+  haptic();
+  wake();
+  const borrowed = !S.room;
+  try {
+    await media.open(false);
+  } catch {
+    return openMedia();
+  }
+  media.audio.enabled = true;
+  meter.listen(media.audio);
+  const bar = h('i');
+  const lists = h('div.lists');
+  const timer = setInterval(() => bar.style.setProperty('transform', `scaleX(${seen(meter.level() || 0).toFixed(3)})`), 70);
+  const fill = async () => {
+    const all = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+    const rows = (kind) => all.filter((d) => d.kind === kind && d.label && d.deviceId !== 'communications')
+      .map((d) => ({ v: d.deviceId === 'default' ? '' : d.deviceId, view: h('b', {}, d.deviceId === 'default' ? t('Tizim tanlagani') : d.label.replace(/ \([0-9a-f]{4}:[0-9a-f]{4}\)$/, '')) }));
+    const mics = rows('audioinput');
+    const outs = canPick() ? rows('audiooutput') : [];
+    const now = (list, id) => (list.some((d) => d.v === id) ? id : list.some((d) => d.v === '') ? '' : list[0]?.v);
+    put(lists,
+      mics.length > 1 && choice(t('Mikrofon'), mics, () => now(mics, S.micId || (mics.some((d) => d.v === '') ? '' : media.audio?.getSettings().deviceId)), async (v) => {
+        try {
+          await media.useMic(v);
+          S.micId = v;
+          keep();
+        } catch {
+          toast(t('Bu mikrofon ochilmadi'), 'warn');
+          await media.useMic(S.micId || '').catch(() => {});
+        }
+        if (!media.audio) return;
+        media.audio.enabled = true;
+        meter.listen(media.audio);
+        link.tracks();
+      }),
+      outs.length > 1 && choice(t('Karnay'), outs, () => now(outs, S.outId || ''), (v) => {
+        S.outId = v;
+        keep();
+        speaker(v).then(() => sample(FOUND));
+      }));
+  };
+  await fill();
+  sheet([
+    h('h2', {}, t('Ovoz sozlamalari')),
+    h('div.level', { 'aria-hidden': 'true' }, icon('mic', 20), h('span', {}, bar)),
+    h('p.fine', {}, t('Gapirib ko‘ring: chiziq qimirlasa, mikrofon ishlayapti.')),
+    lists,
+    h('button.btn.soft', { onclick: () => sample(FOUND) }, icon('sound', 20), t('Sinov ovozini eshitish')),
+    h('button.btn', { onclick: closeSheet }, t('Tayyor')),
+  ], false, () => {
+    clearInterval(timer);
+    S.quiet = 0;
+    if (borrowed && !S.room) stopMedia();
+    else if (media.audio) media.audio.enabled = S.mic;
+  });
+}
 
 async function toggleMic() {
   S.mic = !S.mic;
@@ -349,17 +418,32 @@ const paint = {};
 function show(name, ...kids) {
   S.screen = name;
   document.body.dataset.screen = name;
-  send({ t: 'screen', dark: name === 'room' });
+  // Every screen stands on the blue room: the phone's status bar is white.
+  send({ t: 'screen', dark: true });
   for (const k in paint) delete paint[k];
   tiles.clear();
+  put($('#toasts'));
   put($('#app'), kids);
 }
+
+const svg = (cls, box, inner) => {
+  const el = h(`i.${cls}`, { 'aria-hidden': 'true' });
+  el.innerHTML = `<svg viewBox="${box}">${inner}</svg>`;
+  return el;
+};
+/** An armchair from above, its back away from the table. */
+const chair = () => svg('chair', '0 0 60 60', '<path class="rest" d="M5 23a7 7 0 0114 0h22a7 7 0 0114 0v10c0 15-10 24-25 24S5 48 5 33z"/><rect class="seatpad" x="14" y="8" width="32" height="37" rx="12"/>');
+/** A small round table with n seats, for the choice of a room. */
+const seatsOf = (n) => svg('mini', '0 0 28 28', `<circle cx="14" cy="14" r="5.500"/>${Array.from({ length: n }, (_, i) => {
+  const a = Math.PI / 2 + (i / n) * Math.PI * 2;
+  return `<circle cx="${(14 + Math.cos(a) * 10.5).toFixed(2)}" cy="${(14 + Math.sin(a) * 10.5).toFixed(2)}" r="2.900"/>`;
+}).join('')}`);
 
 /** The table from above: my chair is always at the bottom. */
 function table() {
   const mid = h('div.mid');
-  const seats = [0, 1, 2, 3, 4].map((i) => h('div.seat', { style: { '--i': i } }, h('i.chair'), h('div.sit')));
-  const el = h('div.table', {}, h('div.top'), seats, mid);
+  const seats = [0, 1, 2, 3, 4].map((i) => h('div.seat', { style: { '--i': i } }, chair(), h('div.sit')));
+  const el = h('div.table', {}, h('i.call'), h('i.call'), h('div.top'), seats, mid);
   const who = [];
   return {
     el, mid,
@@ -367,16 +451,20 @@ function table() {
       el.dataset.size = size;
       seats.forEach((s, i) => {
         const a = Math.PI / 2 + (i / size) * Math.PI * 2;
+        const fresh = i < size && s.classList.contains('out');
         s.style.setProperty('--x', Math.cos(a).toFixed(4));
         s.style.setProperty('--y', Math.sin(a).toFixed(4));
         s.style.setProperty('--r', `${(a * 180) / Math.PI - 90}deg`);
-        s.classList.toggle('out', i >= size);
         s.classList.toggle('up', Math.sin(a) < -0.2);
+        // A new chair appears at its place instead of crossing the table.
+        if (fresh) void s.offsetWidth;
+        s.classList.toggle('out', i >= size);
         const p = people[i];
         const k = p ? `${p.id}${p.photo}${p.label}` : '';
         if (who[i] === k) return;
         who[i] = k;
         s.classList.toggle('taken', !!p);
+        if (p) s.style.setProperty('--wood', hue(p.id)[1]);
         put(s.lastChild, p && [face(p), h('span.nm', {}, p.label || p.name), p.branch && h('span.br', {}, p.branch)]);
       });
     },
@@ -388,9 +476,9 @@ const bar = (...right) => h('header.bar', {}, h('button.round.back', { onclick: 
 const pill = () => h('span.pill', {}, h('i'), h('span'));
 
 /** One of several answers; arrow keys move between them. */
-function choice(label, options, get, set) {
+function choice(label, options, get, set, seg) {
   const id = `c${Math.random().toString(36).slice(2, 7)}`;
-  const box = h('div.choice', { role: 'radiogroup', 'aria-labelledby': id });
+  const box = h(`div.choice${seg ? '.seg' : ''}`, { role: 'radiogroup', 'aria-labelledby': id });
   const all = options.map((o, i) =>
     h('button.opt', {
       role: 'radio',
@@ -412,8 +500,10 @@ function choice(label, options, get, set) {
     const on = options[i].v === get();
     b.setAttribute('aria-checked', on);
     b.tabIndex = on || (get() === null && !i) ? 0 : -1;
+    if (on) box.style.setProperty('--at', i);
   });
-  put(box, all);
+  box.style.setProperty('--n', all.length);
+  put(box, seg && h('i.thumb'), all);
   refresh();
   return h('section.ask', {}, h('h2', { id }, label), box);
 }
@@ -441,16 +531,16 @@ function lobby() {
     h('main.lobby', {},
       h('div.stage', {}, tb.el, h('p.sub', {}, t('Turli filial o‘quvchilari tasodifan birlashtiriladi'))),
       h('div.panel', {},
-        choice(t('Necha kishi bo‘lib gaplashasiz?'), [2, 3, 4, 5].map((n) => ({ v: n, view: [h('b.num', {}, String(n)), (waits[n] = h('small'))] })), () => S.size, (v) => {
+        choice(t('Necha kishi bo‘lib gaplashasiz?'), [2, 3, 4, 5].map((n) => ({ v: n, view: [h('span', {}, seatsOf(n), h('b.num', {}, String(n))), (waits[n] = h('small'))] })), () => S.size, (v) => {
           S.size = v;
           keep();
           paint.lobby();
-        }),
+        }, true),
         choice(t('Kim bilan?'), [['any', 'Farqi yo‘q'], ['female', 'Qizlar'], ['male', 'O‘g‘il bolalar']].map(([v, l]) => ({ v, view: h('b', {}, t(l)) })), () => S.want, (v) => {
           S.want = v;
           keep();
-        }),
-        h('div.togs', {}, mic, cam),
+        }, true),
+        h('div.togs', {}, mic, cam, h('button.tune', { onclick: soundSheet, 'aria-label': t('Ovoz sozlamalari'), title: t('Ovoz sozlamalari') }, icon('tune'))),
         h('div.foot', {}, go))),
   );
   put(tb.mid, h('b.num', {}, '15'), h('span', {}, t('daqiqa')));
@@ -536,11 +626,12 @@ function search() {
 
 const tiles = new Map();
 function tile(m, mine) {
-  const video = h('video', { autoplay: true, playsInline: true, muted: mine });
+  const video = h('video', { autoplay: true, playsInline: true, muted: true });
   video.setAttribute('playsinline', '');
+  video.setAttribute('muted', '');
   const mute = h('span.mute', {}, icon('micOff', 16));
   const status = h('span.status');
-  const el = h(`div.tile${mine ? '.mine' : ''}`, { style: { '--ink': hue(m.id)[0], '--bg': hue(m.id)[1] } }, face(m, true), video, h('div.plate', {}, mute, h('b', {}, mine ? t('Siz') : m.name), !mine && m.branch && h('small', {}, m.branch)), status);
+  const el = h(`div.tile${mine ? '.mine' : ''}`, { style: { '--ink': hue(m.id)[0], '--bg': hue(m.id)[1], '--wall': hue(m.id)[2] } }, h('div.who', {}, h('i.wave'), h('i.wave'), face(m, true)), video, h('div.plate', {}, mute, h('b', {}, mine ? t('Siz') : m.name), !mine && m.branch && h('small', {}, m.branch)), status);
   let up = mine;
   let downAt = Date.now();
   let now = m;
@@ -554,8 +645,7 @@ function tile(m, mine) {
     el,
     attach(stream) {
       if (video.srcObject !== stream) video.srcObject = stream;
-      // Some browsers wait for a tap before the first sound.
-      video.play().catch((e) => e.name === 'NotAllowedError' && !mine && $('.unmute')?.removeAttribute('hidden'));
+      video.play().catch(() => {});
     },
     play: () => video.play().catch(() => {}),
     draw,
@@ -568,7 +658,10 @@ function tile(m, mine) {
       now = v;
       draw();
     },
-    loud: (v) => el.classList.toggle('loud', v),
+    loud(v) {
+      el.style.setProperty('--v', v.toFixed(2));
+      el.classList.toggle('loud', v > 0.12);
+    },
   };
   draw();
   return api;
@@ -584,23 +677,22 @@ function room() {
   const mic = btn('mic', 'Mikrofonni o‘chirish', toggleMic);
   const cam = btn('cam', 'Kamerani yoqish', toggleCam);
   const flip = btn('flip', 'Kamerani almashtirish', flipCam);
-  const unmute = h('button.btn.unmute', {
-    hidden: true,
-    onclick: () => {
-      wake();
-      tiles.forEach((x) => x.play());
-      unmute.hidden = true;
-    },
-  }, icon('sound'), t('Ovozni yoqish'));
+  const unmute = h('button.btn.tell', { hidden: !isBlocked(), onclick: () => (wake(), revive()) }, icon('sound'), t('Ovozni yoqish uchun bosing'));
+  const silent = h('button.btn.tell', { hidden: true, onclick: () => ((silent.hidden = true), soundSheet()) }, icon('micOff'), t('Mikrofoningizdan ovoz kelmayapti. Tekshirish'));
   show(
     'room',
     h('main.room', {},
-      h('header', {}, time, h('button.flag', { onclick: () => report() }, icon('flag', 18), t('Shikoyat qilish'))),
-      grid, unmute,
+      h('header', {}, time, h('button.flag', { onclick: () => report() }, icon('flag', 18), t('Shikoyat qilish')), h('button.round.gear', { onclick: soundSheet, 'aria-label': t('Ovoz sozlamalari'), title: t('Ovoz sozlamalari') }, icon('tune'))),
+      grid, h('div.tells', {}, unmute, silent),
       h('div.side', {},
-        h('section.card', { 'aria-live': 'polite' }, topic, q, h('button.more', { onclick: () => (haptic(), sock.emit('topic')) }, t('Keyingi savol'), icon('next', 18))),
+        h('section.card', {}, h('div', { 'aria-live': 'polite' }, topic, q), h('button.more', { onclick: () => (haptic(), sock.emit('topic')), title: t('Keyingi savol') }, h('span', {}, t('Keyingi savol')), icon('next', 20))),
         h('div.ctls', {}, mic, cam, flip, btn('leave', 'Suhbatdan chiqish', askLeave, '.end')))),
   );
+  S.quiet = 0;
+  S.told = false;
+  paint.sound = (blocked) => (unmute.hidden = !blocked);
+  paint.silent = () => (silent.hidden = false);
+  setTimeout(tell, 9000);
   let warned = S.endAt - Date.now() < 118_000;
   let asked = -1;
   const swap = (b, on, k, off, l1, l2) => {
@@ -632,6 +724,7 @@ function room() {
         else if (p) {
           x.linked(p.up);
           x.attach(p.stream);
+          if (p.voice.getTracks().length) voice(p.id, p.voice);
         }
       }
       tiles.get(m.id).set(mine ? { ...m, mic: S.mic, cam: S.cam, lost: false } : m);
@@ -674,8 +767,32 @@ setInterval(() => {
 }, 500);
 setInterval(() => {
   if (S.screen !== 'room') return;
-  for (const [id, x] of tiles) x.loud(id === S.me ? S.mic && meter.level() > 0.09 : (link.peers.get(id)?.level() || 0) > 0.03);
-}, 160);
+  const own = meter.level();
+  for (const [id, x] of tiles) x.loud(id === S.me ? (S.mic && own ? seen(own) : 0) : seen(link.peers.get(id)?.level() || 0));
+  // A live microphone is never exactly silent; a wrong or virtual one is.
+  if (!S.mic || own === null || own > 1e-6 || $('#over').firstChild) S.quiet = 0;
+  else if (!S.quiet) S.quiet = Date.now();
+  else if (!S.told && Date.now() - S.quiet > 9000) {
+    S.told = true;
+    paint.silent?.();
+    tell();
+  }
+}, 110);
+
+whenBlocked((on) => {
+  paint.sound?.(on);
+  if (on) tell();
+});
+setInterval(() => S.screen === 'room' && revive(), 2000);
+document.addEventListener('pointerdown', () => S.screen === 'room' && (audio?.resume(), revive()), true);
+document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && S.screen === 'room' && (audio?.resume(), revive()));
+
+/** One line for the server's log: how each connection runs. No sound and no words. */
+async function tell() {
+  if (S.screen !== 'room') return;
+  const links = await Promise.all([...link.peers.values()].map(async (p) => ({ ...(await p.about()), playing: playing(p.id) })));
+  sock?.emit('diag', { links, mic: S.mic, silent: !!S.told });
+}
 
 function ended({ reason, seconds }) {
   document.body.classList.remove('met');
@@ -690,14 +807,18 @@ function ended({ reason, seconds }) {
   if (!mine) chime('found', 0.3);
   const s = Math.max(0, Math.min(900, seconds || 0));
   const met = [...S.met.values()];
+  const tb = table();
   show(
     'ended', bar(),
     h('main.ended', {},
-      h('div.words', {}, h('h2', {}, t(title)), h('p', {}, s >= 60 ? t('{m} daqiqa {s} soniya gaplashdingiz', { m: Math.floor(s / 60), s: s % 60 }) : t('{s} soniya gaplashdingiz', { s }))),
-      met.length > 0 && h('section.with', {}, h('h3', {}, t('Suhbatdoshlaringiz')),
-        met.map((m) => h('div.row', {}, face(m), h('div', {}, h('b', {}, m.name), m.branch && h('small', {}, m.branch)), h('button.round.flagged', { onclick: () => report(m), 'aria-label': `${t('Shikoyat qilish')}: ${m.name}` }, icon('flag', 20))))),
-      h('div.foot', {}, h('button.btn', { onclick: begin }, t('Yana sherik topish')), h('button.btn.quiet', { onclick: lobby }, t('Sozlamalarga qaytish')))),
+      h('div.stage', {}, h('h2', {}, t(title)), tb.el),
+      h('div.panel', {},
+        met.length > 0 && h('section.with', {}, h('h3', {}, t('Suhbatdoshlaringiz')),
+          met.map((m) => h('div.row', {}, face(m), h('div', {}, h('b', {}, m.name), m.branch && h('small', {}, m.branch)), h('button.round.flagged', { onclick: () => report(m), 'aria-label': `${t('Shikoyat qilish')}: ${m.name}`, title: t('Shikoyat qilish') }, icon('flag', 20))))),
+        h('div.foot', {}, h('button.btn', { onclick: begin }, t('Yana sherik topish')), h('button.btn.quiet', { onclick: lobby }, t('Sozlamalarga qaytish'))))),
   );
+  tb.set(Math.max(2, Math.min(5, met.length + 1)), [self(), ...met.slice(0, 4).map((m) => ({ ...m, branch: '' }))]);
+  put(tb.mid, h('b.num', { 'aria-label': s >= 60 ? t('{m} daqiqa {s} soniya gaplashdingiz', { m: Math.floor(s / 60), s: s % 60 }) : t('{s} soniya gaplashdingiz', { s }) }, clock(s)), h('span', {}, t('gaplashdingiz')));
 }
 
 /** A full-page message with what to do next. */
@@ -720,7 +841,10 @@ function shut(reason) {
 /* ------------------------------------------------------------------ sheets */
 
 let back = null;
-function sheet(kids, fixed) {
+let done = null;
+function sheet(kids, fixed, onclose) {
+  done?.();
+  done = onclose;
   back = document.activeElement;
   const box = h('div.sheet', { role: 'dialog', 'aria-modal': 'true', tabIndex: -1 }, kids);
   put($('#over'), h('div.veil', { onclick: (e) => e.target === e.currentTarget && !fixed && closeSheet() }, box));
@@ -731,6 +855,8 @@ function closeSheet() {
   if (!$('#over').firstChild) return false;
   put($('#over'));
   $('#app').inert = false;
+  done?.();
+  done = null;
   back?.focus?.();
   return true;
 }

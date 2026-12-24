@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { ConnectedSocket, MessageBody, OnGatewayConnection, OnGatewayDisconnect, SubscribeMessage, WebSocketGateway, WebSocketServer } from '@nestjs/websockets';
 import { Namespace, Socket } from 'socket.io';
 import { SpeakingService, Wire } from './speaking.service';
@@ -11,6 +12,8 @@ export class SpeakingGateway implements OnGatewayConnection, OnGatewayDisconnect
   /** One page per student: the newest. */
   private readonly socks = new Map<number, Socket>();
   private readonly told = new Map<number, NodeJS.Timeout>();
+
+  private readonly log = new Logger('Speaking');
 
   constructor(private readonly svc: SpeakingService) {
     svc.attach(this);
@@ -97,6 +100,16 @@ export class SpeakingGateway implements OnGatewayConnection, OnGatewayDisconnect
   async topic(@ConnectedSocket() s: Socket) {
     const me = await this.me(s);
     if (me) this.svc.engine.topic(me.id);
+  }
+
+  /** How someone's connections run (route, packets, whether sound plays), for the log. */
+  @SubscribeMessage('diag')
+  async diag(@ConnectedSocket() s: Socket, @MessageBody() q: any) {
+    const me = await this.me(s);
+    if (!me || !Array.isArray(q?.links) || (s.data.diags = (s.data.diags || 0) + 1) > 60) return;
+    const text = (v: any) => String(v ?? '').replace(/[^\w.-]/g, '').slice(0, 24);
+    const links = q.links.slice(0, 4).map((l: any) => `${text(l?.to)}:${text(l?.state)}/${text(l?.route)} got=${text(l?.got)} heard=${text(l?.heard)} sent=${text(l?.sent)} playing=${text(l?.playing)}`);
+    this.log.log(`link ${me.id} mic=${text(q.mic)} silent=${text(q.silent)} ${links.join(' ')}`);
   }
 
   @SubscribeMessage('report')

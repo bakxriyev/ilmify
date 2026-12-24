@@ -7,16 +7,29 @@ export class Media {
   audio = null;
   video = null;
   facing = 'user';
+  /** The microphone the student picked; empty: the system's own choice. */
+  mic = '';
 
   async open(cam) {
     if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error(), { name: 'Unsupported' });
     if (this.audio?.readyState !== 'live') {
-      const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, ...(this.mic && { deviceId: { ideal: this.mic } }) } });
+      if (this.audio) this.stream.removeTrack(this.audio);
       this.audio = s.getAudioTracks()[0];
       this.stream.addTrack(this.audio);
     }
     if (cam) return this.camera(true);
     return true;
+  }
+
+  /** Another microphone, also in the middle of a talk. */
+  async useMic(id) {
+    this.mic = id;
+    const old = this.audio;
+    this.audio = null;
+    old?.stop();
+    if (old) this.stream.removeTrack(old);
+    return this.open(false);
   }
 
   /** false: the camera did not open. */
@@ -58,7 +71,7 @@ export class Media {
 
 class Peer {
   constructor(link, id, cid) {
-    Object.assign(this, { link, id, cid, first: link.me < id, n: 0, seen: 0, ice: [], up: false, since: Date.now(), stream: new MediaStream() });
+    Object.assign(this, { link, id, cid, first: link.me < id, n: 0, seen: 0, ice: [], up: false, since: Date.now(), stream: new MediaStream(), voice: new MediaStream() });
     this.build();
   }
 
@@ -66,9 +79,10 @@ class Peer {
     const pc = (this.pc = new RTCPeerConnection({ iceServers: this.link.ice, bundlePolicy: 'max-bundle' }));
     pc.onicecandidate = (e) => e.candidate && this.say({ ice: e.candidate.toJSON() });
     pc.ontrack = (e) => {
-      for (const old of this.stream.getTracks()) if (old.kind === e.track.kind) this.stream.removeTrack(old);
-      this.stream.addTrack(e.track);
-      this.link.onStream(this);
+      const to = e.track.kind === 'audio' ? this.voice : this.stream;
+      for (const old of to.getTracks()) to.removeTrack(old);
+      to.addTrack(e.track);
+      this.link.onStream(this, e.track.kind);
     };
     pc.onconnectionstatechange = () => {
       const up = pc.connectionState === 'connected';
@@ -166,6 +180,18 @@ class Peer {
     return s?.audioLevel ?? 0;
   }
 
+  /** How the connection runs, for the server's log when someone cannot hear. */
+  async about() {
+    const o = { to: this.id, state: this.pc.connectionState, route: '', heard: 0, sent: 0 };
+    const all = await this.pc.getStats().catch(() => new Map());
+    for (const s of all.values()) {
+      if (s.type === 'inbound-rtp' && s.kind === 'audio') Object.assign(o, { got: s.packetsReceived || 0, heard: +(s.totalAudioEnergy || 0).toFixed(3) });
+      if (s.type === 'media-source' && s.kind === 'audio') o.sent = +(s.totalAudioEnergy || 0).toFixed(3);
+      if (s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded') o.route = `${all.get(s.localCandidateId)?.candidateType}-${all.get(s.remoteCandidateId)?.candidateType}`;
+    }
+    return o;
+  }
+
   close() {
     this.pc.onicecandidate = this.pc.ontrack = this.pc.onconnectionstatechange = null;
     this.pc.close();
@@ -177,8 +203,8 @@ export class Link {
   early = [];
   open = false;
 
-  constructor({ media, send, onStream, onLink }) {
-    Object.assign(this, { media, send, onStream, onLink, me: 0, ice: [] });
+  constructor({ media, send, onStream, onLink, onGone }) {
+    Object.assign(this, { media, send, onStream, onLink, onGone, me: 0, ice: [] });
     setInterval(() => this.open && this.peers.forEach((p) => p.mend()), 2000);
   }
 
@@ -188,6 +214,7 @@ export class Link {
     for (const [id, p] of this.peers) if (!others.some((o) => o.id === id && o.cid === p.cid)) {
       p.close();
       this.peers.delete(id);
+      this.onGone(id);
     }
     for (const o of others) if (!this.peers.has(o.id)) this.peers.set(o.id, new Peer(this, o.id, o.cid));
     for (const m of this.early.splice(0)) this.hear(m);
@@ -210,6 +237,7 @@ export class Link {
     this.open = false;
     this.peers.forEach((p) => p.close());
     this.peers.clear();
+    this.onGone();
     this.early = [];
   }
 }

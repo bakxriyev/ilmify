@@ -1,5 +1,6 @@
 import { jwtSecret } from '../../config/secrets';
 // src/modules/teachers/teacher.service.ts
+import { dropProfilePhoto, saveProfilePhoto } from '../../common/profile-photo';
 import { Injectable, NotFoundException, ConflictException, BadRequestException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/sequelize';
 import { Op } from 'sequelize';
@@ -624,6 +625,17 @@ export class TeacherService {
 
     await teacher.update(updateTeacherDto);
     return this.findOne(id);
+  }
+
+  /** Saves a new profile photo, or removes it when `file` is null. */
+  async setPhoto(id: number, center_id: number | undefined, file: Express.Multer.File | null | undefined) {
+    const teacher = await this.teacherModel.findByPk(id);
+    if (!teacher || (center_id && Number(teacher.center_id) !== Number(center_id))) throw new NotFoundException('Teacher topilmadi');
+    const old = teacher.photo;
+    const photo = file === null ? null : saveProfilePhoto('teachers', id, file);
+    await teacher.update({ photo } as any);
+    dropProfilePhoto('teachers', old);
+    return { photo, photo_url: photo ? `uploads/teachers/${photo}` : null };
   }
 
   async updatePassword(id: number, dto: UpdateTeacherPasswordDto) {

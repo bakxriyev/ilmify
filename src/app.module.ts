@@ -122,6 +122,7 @@ import { VisitsModule } from './modules/visits/visits.module';
 import { PushModule } from './modules/push/push.module';
 import { LiveMapModule } from './modules/live-map/live-map.module';
 import { SpeakingModule } from './modules/speaking/speaking.module';
+import { TeacherSurveyModule } from './modules/teacher-survey/teacher-survey.module';
 import { IntakeModule } from './modules/intake/intake.module';
 import { AutoCallModule } from './modules/auto-call/auto-call.module';
 /**
@@ -256,6 +257,7 @@ function runsCronJobs(): boolean {
     PushModule,
     LiveMapModule,
     SpeakingModule,
+    TeacherSurveyModule,
   ],
   controllers: [
   ],

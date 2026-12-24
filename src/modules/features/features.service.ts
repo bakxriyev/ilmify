@@ -48,11 +48,13 @@ export class FeaturesService extends SqlService {
 
   /** What the apps read: the switches and the center's branches, so a group can show where it meets. */
   async mine(centerId: number) {
-    const [f, branches] = await Promise.all([
+    const [f, survey, branches] = await Promise.all([
       this.get(centerId),
+      // The center's own admin switches this one (TeacherSurveyService).
+      this.one(`SELECT enabled FROM teacher_survey_settings WHERE center_id = :c`, { c: centerId }).catch(() => undefined),
       this.q(`SELECT id, name FROM center_branches WHERE center_id = :c ORDER BY is_main DESC, sort_order, id`, { c: centerId }),
     ]);
-    return { ...f, branches };
+    return { ...f, teacher_survey: !!survey?.enabled, branches };
   }
 
   static merge(raw: any): CenterFeatures {

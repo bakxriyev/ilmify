@@ -23,6 +23,7 @@ import { TeacherService } from './teachers.service';
 import { CreateTeacherDto, UpdateTeacherDto, UpdateTeacherPasswordDto } from './dto';
 import { multerOptions } from '../../config/multer.config';
 import { LoginTeacherDto } from './dto/login.teacher.dto';
+import { PROFILE_PHOTO } from '../../common/profile-photo';
 
 @ApiTags('Teachers')
 @Controller('teachers')
@@ -172,6 +173,19 @@ export class TeacherController {
       updateTeacherDto.photo = file.filename;
     }
     return this.teacherService.update(id, updateTeacherDto);
+  }
+
+  /** The teacher's own photo (the guard lets a teacher write only under their own id). */
+  @Post(':id/photo')
+  @HttpCode(HttpStatus.OK)
+  @UseInterceptors(FileInterceptor('photo', PROFILE_PHOTO))
+  setPhoto(@Param('id', ParseIntPipe) id: number, @UploadedFile() file: Express.Multer.File, @Req() req: any) {
+    return this.teacherService.setPhoto(id, req.center_id, file);
+  }
+
+  @Delete(':id/photo')
+  removePhoto(@Param('id', ParseIntPipe) id: number, @Req() req: any) {
+    return this.teacherService.setPhoto(id, req.center_id, null);
   }
 
   @Put(':id/password')

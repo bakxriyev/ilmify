@@ -9,6 +9,7 @@ import { buildReceipt, receiptPdfOf } from '../receipt/receipt-view';
 import { BotManagerService } from './bot-manager.service';
 import { FamilyService, phoneKey } from './family.service';
 import { TelegramBotService } from './telegram-bot.service';
+import type { SurveyBotService } from '../teacher-survey/survey-bot.service';
 import { parentPhoneSql } from '../../common/parent-phone';
 
 const MONTHS = ['yanvar', 'fevral', 'mart', 'aprel', 'may', 'iyun', 'iyul', 'avgust', 'sentabr', 'oktabr', 'noyabr', 'dekabr'];
@@ -89,6 +90,16 @@ export class BotRuntimeService extends SqlService implements OnModuleInit {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const cls = name === 'PaymentService' ? require('../payments/payment.service').PaymentService : require('../mock/mock.service').MockService;
       return this.refs.get(cls, { strict: false });
+    } catch {
+      return null;
+    }
+  }
+
+  /** The questionnaire about teachers, reached lazily like the services above. */
+  private surveyBot(): SurveyBotService | null {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      return this.refs.get(require('../teacher-survey/survey-bot.service').SurveyBotService, { strict: false });
     } catch {
       return null;
     }
@@ -235,6 +246,7 @@ export class BotRuntimeService extends SqlService implements OnModuleInit {
         { command: 'tolovlar', description: 'To‘lovlarim' },
         { command: 'davomat', description: 'Davomatim' },
         { command: 'mock', description: 'Mock natijalari' },
+        { command: 'baholash', description: 'Ustozlarni baholash (anonim)' },
       ],
     }).catch(() => undefined);
     await BotManagerService.call(token, 'setChatMenuButton', {
@@ -471,6 +483,9 @@ export class BotRuntimeService extends SqlService implements OnModuleInit {
     // Is this a request to the admins? Tapping the button opens the conversation, any other menu
     // button or command closes it; what is written in between belongs to it.
     const menu = text.startsWith('/') || (text !== BTN.admin && (Object.values(BTN) as string[]).includes(text));
+    // A comment about a teacher is anonymous: it is taken here, before anything is written to the history.
+    if (menu) this.surveyBot()?.pause(centerId, chatId);
+    else if (!st && row.student_id && this.surveyBot()?.asking(centerId, chatId)) return this.surveyBot()!.onText(centerId, chatId, msg.message_id, msg.text);
     const talking = !!row.support_until && new Date(row.support_until) > new Date();
     const support = !hidden && !isEdit && !menu && !msg.contact && (text === BTN.admin || talking);
     if (menu && talking) {
@@ -507,6 +522,10 @@ export class BotRuntimeService extends SqlService implements OnModuleInit {
       return this.askContact(centerId, chatId);
     }
 
+    if (cmd === 'baholash') {
+      if (who.kind === 'student') return this.surveyBot()?.start(centerId, chatId, who.id);
+      return this.bots.send(centerId, chatId, 'Ustozlarni faqat oʻquvchilar baholaydi.');
+    }
     if (text === BTN.settings || cmd === 'sozlamalar') return this.showSettings(centerId, chatId, who);
     if (who.kind === 'teacher') {
       if (text === BTN.tGroups) return this.teacherGroups(centerId, chatId, who);
@@ -939,6 +958,10 @@ export class BotRuntimeService extends SqlService implements OnModuleInit {
     const row = await this.chatRow(centerId, chat, cbq.from);
     const who = await this.signedIn(centerId, row);
     if (!who) return this.askContact(centerId, chat.id);
+    if (data.startsWith('sv:')) {
+      if (who.kind === 'student') return this.surveyBot()?.onCallback(centerId, chat.id, who.id, data, cbq.message?.message_id);
+      return this.bots.send(centerId, chat.id, 'Ustozlarni faqat oʻquvchilar baholaydi.');
+    }
     if (data.startsWith('set:')) return this.onSettingsPick(centerId, chat.id, who, data.slice(4));
     if (data.startsWith('mockpdf:')) {
       const id = Number(data.split(':')[1]);

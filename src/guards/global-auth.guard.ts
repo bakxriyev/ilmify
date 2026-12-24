@@ -272,6 +272,8 @@ const LEARNER_WRITABLE = [
   'live-map',
   // Speaking rooms: their gender, entry ticket (students only, checked in SpeakingService).
   'speaking',
+  // Anonymous stars for their teachers (students only, checked in TeacherSurveyService).
+  'teacher-survey',
 ];
 
 function area(path: string): string {

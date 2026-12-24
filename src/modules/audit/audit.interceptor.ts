@@ -21,6 +21,9 @@ export class AuditInterceptor implements NestInterceptor {
     if (originalUrl.includes('/auth/') || originalUrl.includes('/admin/login') || originalUrl.includes('/teachers/login')) {
       return next.handle();
     }
+    // The log keeps request bodies: a student's anonymous answers and what people type to the bot
+    // (comments, new passwords) must not get there.
+    if (/^\/+(teacher-survey\/me|telegram-bot\/hook)(?![\w-])/i.test(originalUrl)) return next.handle();
     // Payment endpoints logged manually in payment.service.ts with full details
     if (originalUrl.startsWith('/payments') && !originalUrl.includes('/payments/check-reminders') && !originalUrl.includes('/payments/absence-notification')) {
       return next.handle();

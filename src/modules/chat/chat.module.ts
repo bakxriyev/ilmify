@@ -4,6 +4,7 @@ import { ChatRoomModel } from "./entities/chat-room.entity";
 import { ChatMessageModel } from "./entities/chat-message.entity";
 import { MessageStatusModel } from "./entities/message-status.entity";
 import { ChatGateway } from "./chat.gateway";
+import { ChatPushService } from "./chat-push.service";
 import { ChatService } from "./chat.service";
 import { ChatController } from "./chat.controller";
 import { GroupModel } from "../groups/model/group.entity";
@@ -28,7 +29,7 @@ import { ChatAuthGuard } from "./chat-auth.guard";
       ParentModel,
     ]),
   ],
-  providers: [ChatGateway, ChatService, ChatAuthGuard],
+  providers: [ChatGateway, ChatService, ChatPushService, ChatAuthGuard],
   controllers: [ChatController],
   exports: [ChatService, ChatGateway],
 })

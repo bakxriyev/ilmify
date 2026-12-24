@@ -10,6 +10,7 @@ import {
 } from "@nestjs/websockets";
 import { Server, Socket } from "socket.io";
 import * as jwt from "jsonwebtoken";
+import { ChatPushService } from "./chat-push.service";
 import { ChatService } from "./chat.service";
 import { CreateMessageDto } from "./dto/create-message.dto";
 import { Logger } from "@nestjs/common";
@@ -35,6 +36,7 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
   constructor(
     private chatService: ChatService,
+    private chatPush: ChatPushService,
   ) {}
 
   private getUserKey(userType: string, userId: number): string {
@@ -272,19 +274,27 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
   /** A new message reaches the open room and the unread badges of everyone in it. */
   emitMessage(roomId: number, message: any) {
     this.server?.to(`room-${roomId}`).emit("new_message", message);
-    this.notifyMembers(roomId);
+    void this.notifyMembers(roomId).then((members) => this.chatPush.message(Number(roomId), message, members, (p) => this.isReading(roomId, p.userType, p.userId)));
+  }
+
+  /** Whether one of this person's screens has the room open. */
+  private isReading(roomId: number, userType: string, userId: number): boolean {
+    const mine = this.onlineUsers.get(this.getUserKey(userType, userId))?.socketIds;
+    const open: Set<string> | undefined = (this.server as any)?.adapter?.rooms?.get(`room-${roomId}`);
+    return !!mine && !!open && [...mine].some((id) => open.has(id));
   }
 
   /** Every member's chat list and badge refresh, wherever they are in the app. */
-  notifyMembers(roomId: number) {
-    this.chatService
-      .getRoomMembers(roomId)
-      .then((members) => {
-        for (const m of members) {
-          this.server?.to(`user-${this.getUserKey(m.userType, m.userId)}`).emit("inbox_changed", { roomId });
-        }
-      })
-      .catch(() => {});
+  async notifyMembers(roomId: number): Promise<any[]> {
+    try {
+      const members = await this.chatService.getRoomMembers(roomId);
+      for (const m of members) {
+        this.server?.to(`user-${this.getUserKey(m.userType, m.userId)}`).emit("inbox_changed", { roomId });
+      }
+      return members;
+    } catch {
+      return [];
+    }
   }
 
   emitUpdated(roomId: number, message: any) {
@@ -304,6 +314,7 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
   }
 
   emitRead(roomId: number, userId: number, userType: string, lastMessageId: number, added = 1) {
+    this.chatPush.seen(Number(roomId), Number(userId), userType);
     if (added > 0) {
       const online = this.onlineUsers.get(this.getUserKey(userType, userId));
       this.server?.to(`room-${roomId}`).emit("message_read", {

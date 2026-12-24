@@ -7,6 +7,7 @@ import { CreateLeadDto, CreatePublicLeadDto, RegisterTrialDto } from './dto/lead
 import { UpdateLeadDto } from './dto/lead.dto';
 import { StudentModel } from '../students/model/student.entity';
 import { GroupStudentModel } from '../group_student_model';
+import { ReferralService } from '../referrals/referral.service';
 
 @Injectable()
 export class LeadService {
@@ -15,6 +16,7 @@ export class LeadService {
     @InjectModel(LeadSourceModel) private sourceModel: typeof LeadSourceModel,
     @InjectModel(StudentModel) private studentModel: typeof StudentModel,
     @InjectModel(GroupStudentModel) private groupStudentModel: typeof GroupStudentModel,
+    private readonly referrals: ReferralService,
   ) {}
 
   async create(dto: CreateLeadDto, center_id: number) {
@@ -55,11 +57,13 @@ export class LeadService {
       ];
     }
 
-    return this.leadModel.findAll({
+    const leads = await this.leadModel.findAll({
       where,
       include: [{ model: LeadSourceModel, attributes: ['id', 'name', 'platform'] }],
       order: [['created_at', 'DESC']],
     });
+    const by = await this.referrals.referrers(Number(center_id) || 0, 'lead_id', leads.map((l) => Number(l.id)));
+    return leads.map((l) => ({ ...(l.toJSON() as any), referrer: by.get(Number(l.id)) || null }));
   }
 
   async findOne(id: number) {
@@ -77,12 +81,14 @@ export class LeadService {
       updateData.contacted_at = lead.contacted_at || new Date();
     }
     await lead.update(updateData);
+    this.referrals.touch(lead.center_id);
     return this.findOne(id);
   }
 
   async remove(id: number) {
     const lead = await this.findOne(id);
     await lead.destroy();
+    this.referrals.touch(lead.center_id);
     return { message: "Lead o'chirildi" };
   }
 
@@ -98,6 +104,8 @@ export class LeadService {
 
     const existingStudent = await this.studentModel.findOne({
       where: {
+        // Another center's student with the same phone is not this lead.
+        ...(center_id ? { center_id } : {}),
         [Op.or]: [
           { phone_number: lead.phone_number },
           { email: `${lead.phone_number}@probniy.uz` },
@@ -109,18 +117,19 @@ export class LeadService {
     if (existingStudent) {
       student = existingStudent;
     } else {
+      const email = `${lead.phone_number}@probniy.uz`;
       student = await this.studentModel.create({
         first_name: lead.first_name,
         last_name: lead.last_name,
         phone_number: lead.phone_number,
-        email: `${lead.phone_number}@probniy.uz`,
+        email: (await this.studentModel.count({ where: { email } })) ? null : email,
         password: dto.student_password || `${lead.first_name.toLowerCase()}${lead.last_name.toLowerCase()}`,
         center_id: center_id || null,
       });
     }
 
     const existingRelation = await this.groupStudentModel.findOne({
-      where: { group_id: dto.group_id, student_id: student.id },
+      where: { group_id: dto.group_id, student_id: student.id, left_date: null },
     });
 
     if (!existingRelation) {
@@ -139,6 +148,7 @@ export class LeadService {
       trial_group_id: dto.group_id,
       student_id: student.id,
     });
+    this.referrals.touch(lead.center_id);
 
     return {
       message: 'Probniy darsga muvaffaqiyatli yozildi',

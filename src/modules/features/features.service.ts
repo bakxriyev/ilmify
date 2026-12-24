@@ -1,7 +1,9 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import { InjectConnection } from '@nestjs/sequelize';
 import { Sequelize } from 'sequelize';
 import { SqlService } from '../../common/sql-service';
+import { SupportBookingService } from '../support-booking/support-booking.service';
 
 export type HomeworkMode = 'off' | 'simple' | 'units';
 
@@ -42,19 +44,23 @@ const MODES: HomeworkMode[] = ['off', 'simple', 'units'];
 export class FeaturesService extends SqlService {
   private cache = new Map<number, { at: number; v: CenterFeatures }>();
 
-  constructor(@InjectConnection() db: Sequelize) {
+  constructor(@InjectConnection() db: Sequelize, private readonly refs: ModuleRef) {
     super(db);
   }
 
   /** What the apps read: the switches and the center's branches, so a group can show where it meets. */
-  async mine(centerId: number) {
-    const [f, survey, branches] = await Promise.all([
+  async mine(req: any) {
+    const { centerId } = this.who(req);
+    const [f, survey, referral, booking, branches] = await Promise.all([
       this.get(centerId),
       // The center's own admin switches this one (TeacherSurveyService).
       this.one(`SELECT enabled FROM teacher_survey_settings WHERE center_id = :c`, { c: centerId }).catch(() => undefined),
+      this.one(`SELECT enabled FROM referral_settings WHERE center_id = :c`, { c: centerId }).catch(() => undefined),
+      // Only for those who have the section: every student, and teachers with hours of their own.
+      this.refs.get(SupportBookingService, { strict: false }).availableTo(req),
       this.q(`SELECT id, name FROM center_branches WHERE center_id = :c ORDER BY is_main DESC, sort_order, id`, { c: centerId }),
     ]);
-    return { ...f, teacher_survey: !!survey?.enabled, branches };
+    return { ...f, teacher_survey: !!survey?.enabled, referral: !!referral?.enabled, support_booking: booking, branches };
   }
 
   static merge(raw: any): CenterFeatures {

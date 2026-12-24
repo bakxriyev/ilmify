@@ -17,6 +17,7 @@ import { PaymentModel, PaymentStatus } from '../payments/entities/payment.entity
 import { Sequelize } from 'sequelize';
 import { CreateTeacherDto, UpdateTeacherDto, UpdateTeacherPasswordDto } from './dto';
 import { ownPrice } from '../../common/price';
+import { discounted, referralDiscounts } from '../../common/referral-discount';
 
 @Injectable()
 export class TeacherService {
@@ -246,6 +247,7 @@ export class TeacherService {
       }
     }
 
+    const referral = await referralDiscounts(this.paymentModel.sequelize as any, { month, year });
     const result = new Map<string, any>();
     for (const rel of relations) {
       const relJson = rel.toJSON() as any;
@@ -278,6 +280,9 @@ export class TeacherService {
         }
       }
 
+      const pct = referral.get(`${student.id}-${month}-${year}`) || 0;
+      effectivePrice = discounted(effectivePrice, pct);
+
       const studentPayments = payments.filter(p =>
         Number(p.student_id) === Number(student.id) && Number(p.group_id) === Number(group.id),
       );
@@ -294,7 +299,7 @@ export class TeacherService {
         : null;
 
       let status = PaymentStatus.UNPAID;
-      if (paidAmount >= effectivePrice && effectivePrice > 0) status = PaymentStatus.PAID;
+      if (paidAmount >= effectivePrice && (effectivePrice > 0 || (pct >= 100 && totalLessons > 0))) status = PaymentStatus.PAID;
       else if (paidAmount > 0) status = PaymentStatus.PARTIAL;
 
       const debt = Math.max(0, effectivePrice - paidAmount);

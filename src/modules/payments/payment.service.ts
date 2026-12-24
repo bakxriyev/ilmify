@@ -23,6 +23,7 @@ import { EducationCenterModel } from '../education-centers/entities/education-ce
 import axios from 'axios';
 import { dayRange, localDateStr } from '../../common/time';
 import { ownPrice } from '../../common/price';
+import { discountNote, discounted, referralDiscounts } from '../../common/referral-discount';
 
 const monthNames = ['Yanvar', 'Fevral', 'Mart', 'Aprel', 'May', 'Iyun', 'Iyul', 'Avgust', 'Sentabr', 'Oktabr', 'Noyabr', 'Dekabr'];
 
@@ -470,6 +471,7 @@ export class PaymentService {
     const result: any[] = [];
     const pending: Array<{ item: any; groupId: number; since: number }> = [];
     const adjusted = await this.adjustmentsOf({ month, year, center_id });
+    const referral = await referralDiscounts(this.sequelize, { month, year, center_id });
     for (const [, entry] of studentMap) {
       const monthlyPrice = entry.group.monthly_price;
       const groupId = entry.relationGroupId;
@@ -488,11 +490,12 @@ export class PaymentService {
 
       const relation = relations.find(r => Number(r.student_id) === entry.student.id && Number(r.group_id) === groupId);
       const studentPrice = ownPrice(monthlyPrice, relation);
-      const computedPrice = priceFor(studentPrice, groupId, relation);
+      const pct = referral.get(`${entry.student.id}-${month}-${year}`) || 0;
+      const computedPrice = discounted(priceFor(studentPrice, groupId, relation), pct);
       const effectivePrice = adj ? Number(adj.due_amount) : computedPrice;
 
       let status = PaymentStatus.UNPAID;
-      if (totalPaidAmount >= effectivePrice && (effectivePrice > 0 || adj)) {
+      if (totalPaidAmount >= effectivePrice && (effectivePrice > 0 || adj || pct >= 100)) {
         status = PaymentStatus.PAID;
       } else if (totalPaidAmount > 0) {
         status = PaymentStatus.PARTIAL;
@@ -523,6 +526,8 @@ export class PaymentService {
         adjusted: !!adj,
         computed_price: computedPrice,
         adjust_reason: adj?.reason || null,
+        discount_percent: adj ? 0 : pct,
+        discount_note: pct && !adj ? discountNote(pct) : null,
         paid_amount: totalPaidAmount,
         // Every payment behind paid_amount: the receipt of this row lists them all.
         payment_ids: [...paidPayments, ...partialPayments].map(p => Number(p.id)),
@@ -732,6 +737,7 @@ export class PaymentService {
       if (gs.custom_price !== null && gs.custom_price !== undefined) customPrices.set(Number(gs.student_id), gs.custom_price);
     }
     const adjusted = await this.adjustmentsOf({ month: targetMonth, year: targetYear, group_id: groupId });
+    const referral = await referralDiscounts(this.sequelize, { month: targetMonth, year: targetYear });
     const result = reportStudents.map((s) => {
       const monthlyPrice = ownPrice(groupMonthlyPrice, { custom_price: customPrices.get(Number(s.id)) });
       const adj = adjusted.get(`${s.id}-${groupId}-${targetMonth}-${targetYear}`);
@@ -771,11 +777,13 @@ export class PaymentService {
         }
       }
 
+      const pct = referral.get(`${s.id}-${targetMonth}-${targetYear}`) || 0;
+      effectivePrice = discounted(effectivePrice, pct);
       const computedPrice = effectivePrice;
       if (adj) effectivePrice = Number(adj.due_amount);
 
       let status = PaymentStatus.UNPAID;
-      if (paidAmount >= effectivePrice && (effectivePrice > 0 || adj)) status = PaymentStatus.PAID;
+      if (paidAmount >= effectivePrice && (effectivePrice > 0 || adj || (pct >= 100 && totalLessonsInMonth > 0))) status = PaymentStatus.PAID;
       else if (paidAmount > 0) status = PaymentStatus.PARTIAL;
 
       const debt = Math.max(0, effectivePrice - paidAmount);
@@ -794,6 +802,8 @@ export class PaymentService {
         effective_price: effectivePrice,
         adjusted: !!adj,
         computed_price: computedPrice,
+        discount_percent: adj ? 0 : pct,
+        discount_note: pct && !adj ? discountNote(pct) : null,
         paid_amount: paidAmount,
         debt,
         overdue_days: status === PaymentStatus.PAID ? 0 : overdueDays,
@@ -1193,6 +1203,7 @@ export class PaymentService {
     }
 
     const studentCenterIds = new Map<number, number | null>();
+    const referral = await referralDiscounts(this.sequelize, { month, year });
     for (const group of groups) {
       const totalLessonsInMonth = totalLessonsByGroup.get(Number(group.id)) || 0;
       const monthlyPrice = Number(group.monthly_price);
@@ -1220,6 +1231,10 @@ export class PaymentService {
             }
           }
         }
+
+        const pct = referral.get(`${rel.student_id}-${month}-${year}`) || 0;
+        amount = discounted(amount, pct);
+        if (pct && amount === 0) continue; // the whole month is a gift: nothing to collect
 
         let centerId = studentCenterIds.get(Number(rel.student_id));
         if (centerId === undefined) {
@@ -1392,6 +1407,7 @@ export class PaymentService {
     });
 
     const adjusted = await this.adjustmentsOf({ student_id: studentId });
+    const referral = await referralDiscounts(this.sequelize, { student_id: studentId });
     const groupIds = groupStudents.map(gs => Number(gs.group_id)).filter(Boolean);
     const lessonCountByGroupMonth = new Map<string, number>();
     if (groupIds.length > 0) {
@@ -1490,13 +1506,16 @@ export class PaymentService {
 
         const paymentType = payment?.payment_type || null;
         // A hand-set amount replaces the computed one for this month.
+        const pct = referral.get(`${studentId}-${month}-${year}`) || 0;
+        const fullPrice = effectivePrice;
+        effectivePrice = discounted(effectivePrice, pct);
         const computedPrice = effectivePrice;
         if (adj) effectivePrice = Number(adj.due_amount);
-        const mark = { due_amount: effectivePrice, computed_amount: computedPrice, adjusted: !!adj, adjust_reason: adj?.reason || null };
+        const mark = { due_amount: effectivePrice, computed_amount: computedPrice, adjusted: !!adj, adjust_reason: adj?.reason || null, discount_percent: adj ? 0 : pct, discount_note: pct && !adj ? discountNote(pct) : null, price_before_discount: fullPrice };
 
         if (payment) {
           const paidAmount = settledMonthPayments.reduce((sum, p) => sum + Number(p.amount), 0);
-          const isPaid = paidAmount >= effectivePrice && (effectivePrice > 0 || !!adj);
+          const isPaid = paidAmount >= effectivePrice && (effectivePrice > 0 || !!adj || pct >= 100);
           if (isPaid) {
             paidPayments.push({
               id: payment.id, month, year,
@@ -1695,6 +1714,7 @@ export class PaymentService {
         : null;
       const price = ownPrice(Number(group?.monthly_price) || 0, rel as any);
       if (group && price > 0) {
+        const referral = await referralDiscounts(this.sequelize, { student_id: o.studentId });
         const now = new Date();
         let month = now.getMonth() + 1;
         let year = now.getFullYear();
@@ -1706,7 +1726,7 @@ export class PaymentService {
             { replacements: { s: o.studentId, g: group.id, m: month, y: year }, type: QueryTypes.SELECT, transaction },
           )) as any[];
           const already = Number(row?.paid || 0) + rows.filter((r) => r.group_id === Number(group.id) && r.month === month && r.year === year).reduce((s, r) => s + r.amount, 0);
-          const open = Math.max(0, price - already);
+          const open = Math.max(0, discounted(price, referral.get(`${o.studentId}-${month}-${year}`)) - already);
           if (open > 0) {
             const pay = Math.min(left, open);
             rows.push({ group_id: Number(group.id), month, year, amount: pay, status: pay >= open ? PaymentStatus.PAID : PaymentStatus.PARTIAL, note: `${o.note} (oldindan)` });

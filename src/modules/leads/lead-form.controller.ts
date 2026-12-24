@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, HttpCode, NotFoundException, Param, Post, Req, HttpException } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, HttpCode, NotFoundException, Param, Post, Query, Req, HttpException } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { InjectConnection, InjectModel } from '@nestjs/sequelize';
 import { QueryTypes } from 'sequelize';
@@ -7,6 +7,7 @@ import { readdirSync } from 'fs';
 import { join } from 'path';
 import { Public } from '../../common/public.decorator';
 import { LeadModel, LeadStatus } from './entities/lead.entity';
+import { ReferralService } from '../referrals/referral.service';
 
 const TOKEN_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -44,6 +45,7 @@ export class LeadFormController {
   constructor(
     @InjectConnection() private readonly db: Sequelize,
     @InjectModel(LeadModel) private readonly leadModel: typeof LeadModel,
+    private readonly referrals: ReferralService,
   ) {}
 
   private async centerOf(token: string) {
@@ -59,7 +61,7 @@ export class LeadFormController {
   @Public()
   @Get(':token')
   @ApiOperation({ summary: 'Ariza formasi uchun markaz, filial va kurslar (public)' })
-  async info(@Param('token') token: string) {
+  async info(@Param('token') token: string, @Query('ref') ref?: string) {
     const c = await this.centerOf(token);
     const branches: any[] = await this.db.query(
       `SELECT id, name, location FROM center_branches WHERE center_id = :c ORDER BY is_main DESC, sort_order ASC, id ASC`,
@@ -79,7 +81,9 @@ export class LeadFormController {
     } catch {
       slides = [];
     }
-    return { name: c.name, logo: c.logo, branches, courses, slides };
+    const by = ref ? await this.referrals.byCode(Number(c.id), ref).catch(() => null) : null;
+    // Only the first name: the page is public.
+    return { name: c.name, logo: c.logo, branches, courses, slides, invited_by: by?.first_name || null };
   }
 
   @Public()
@@ -137,7 +141,7 @@ export class LeadFormController {
       if (rows[0]) sourceId = Number(rows[0].id);
     }
     const [first, ...rest] = full.split(' ');
-    await this.leadModel.create({
+    const lead = await this.leadModel.create({
       center_id: c.id,
       branch_id: branchId,
       first_name: first,
@@ -149,6 +153,8 @@ export class LeadFormController {
       source_platform: code || 'form',
       status: LeadStatus.NEW,
     } as any);
+    // A student's own link: whose friend this is (kept in the referrals of the center).
+    if (body?.ref) await this.referrals.fromLead(Number(c.id), body.ref, Number(lead.id));
     return { ok: true };
   }
 }

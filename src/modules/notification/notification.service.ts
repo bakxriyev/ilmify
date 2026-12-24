@@ -11,6 +11,7 @@ import { TeacherModel } from '../teachers/model/teacher.model';
 import { GroupStudentModel } from '../group_student_model';
 import { GroupModel } from '../groups/model/group.entity';
 import { PaymentModel } from '../payments/entities/payment.entity';
+import { discounted, referralDiscounts } from '../../common/referral-discount';
 
 const MONTH_NAMES_UZ: Record<number, string> = {
   1: 'Yanvar', 2: 'Fevral', 3: 'Mart', 4: 'Aprel',
@@ -428,13 +429,16 @@ export class NotificationService {
       ],
     });
 
+    const referral = await referralDiscounts(this.notificationModel.sequelize as any, { month, year });
     let sent = 0;
     for (const payment of unpaidPayments) {
       const student = payment.student as any;
       const group = payment.group as any;
       if (!student) continue;
 
-      const monthlyPrice = Number((group as any)?.monthly_price) || 0;
+      const pct = referral.get(`${student.id}-${month}-${year}`) || 0;
+      if (pct >= 100) continue; // nothing to pay this month
+      const monthlyPrice = discounted(Number((group as any)?.monthly_price) || 0, pct);
       const paidAmount = Number(payment.amount) || 0;
       const debt = Math.max(0, monthlyPrice - paidAmount);
 

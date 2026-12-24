@@ -3,6 +3,7 @@ import { InjectConnection } from '@nestjs/sequelize';
 import { randomInt } from 'crypto';
 import { Sequelize } from 'sequelize-typescript';
 import { SqlService } from '../../common/sql-service';
+import { ReferralService } from '../referrals/referral.service';
 
 export type TrialStatus = 'pending' | 'accepted' | 'rejected';
 const STATUSES: TrialStatus[] = ['pending', 'accepted', 'rejected'];
@@ -29,7 +30,7 @@ function phone(raw: any): string {
 export class IntakeService extends SqlService implements OnModuleInit {
   private readonly log = new Logger('Intake');
 
-  constructor(@InjectConnection() db: Sequelize) {
+  constructor(@InjectConnection() db: Sequelize, private readonly referrals: ReferralService) {
     super(db);
   }
 
@@ -66,6 +67,7 @@ export class IntakeService extends SqlService implements OnModuleInit {
              lv.name AS level,
              t.first_name AS teacher_first, t.last_name AS teacher_last,
              rg.name AS redirect_group,
+             rb.by_id, rb.by_name,
              (SELECT to_char(l.start_time, 'HH24:MI') FROM group_lessons l WHERE l.group_id = g.id AND l.start_time IS NOT NULL ORDER BY l.date DESC LIMIT 1) AS time
         FROM group_students gs
         JOIN students s ON s.id = gs.student_id
@@ -74,6 +76,11 @@ export class IntakeService extends SqlService implements OnModuleInit {
         LEFT JOIN teachers t ON t.id = g.teacher_id
         LEFT JOIN group_students r ON r.id = gs.trial_redirect_id
         LEFT JOIN groups rg ON rg.id = r.group_id
+        LEFT JOIN LATERAL (
+          SELECT b.id::int AS by_id, TRIM(CONCAT(b.first_name, ' ', NULLIF(b.last_name, '-'))) AS by_name
+            FROM referrals rf JOIN students b ON b.id = rf.referrer_id
+           WHERE rf.student_id = gs.student_id AND rf.center_id = g.center_id ORDER BY rf.id DESC LIMIT 1
+        ) rb ON TRUE
        WHERE ${where}`;
   }
 
@@ -89,6 +96,8 @@ export class IntakeService extends SqlService implements OnModuleInit {
       decided_by: r.decided_by || '',
       student: { id: Number(r.student_id), first_name: r.first_name, last_name: r.last_name, phone_number: r.phone_number, photo: r.photo },
       group: { id: Number(r.group_id), name: r.group_name, level: r.level || null, closed: !!r.closed_at, teacher: [r.teacher_first, r.teacher_last].filter(Boolean).join(' ') },
+      /** The student who invited this one. */
+      referrer: r.by_id ? { id: Number(r.by_id), name: r.by_name } : null,
       redirect: r.redirect_id ? { id: Number(r.redirect_id), group: r.redirect_group || '' } : null,
     };
   }
@@ -172,8 +181,13 @@ export class IntakeService extends SqlService implements OnModuleInit {
        VALUES (:g, :s, (CAST(:d AS DATE) + TIME '09:00') AT TIME ZONE 'Asia/Tashkent', true, 'pending', :n) RETURNING id`,
       { g: groupId, s: studentId, d: date, n: String(body?.note ?? '').trim().slice(0, 500) || null },
     );
+    let referral_error: string | null = null;
+    if (Number(body?.referrer_id)) {
+      // The trial is booked either way; the admin sees why the inviter could not be written.
+      await this.referrals.attach(req, { student_id: studentId, referrer_id: body.referrer_id }).catch((e) => (referral_error = e?.message || 'Taklif yozilmadi'));
+    } else await this.referrals.sync(c).catch(() => undefined);
     const row = await this.one(this.rowSql(`gs.id = :id`), { id: rel!.id });
-    return { ...this.shape(row), password, created };
+    return { ...this.shape(row), password, created, referral_error };
   }
 
   private async relationFor(req: any, id: number) {
@@ -203,6 +217,7 @@ export class IntakeService extends SqlService implements OnModuleInit {
       { id, by: this.decider(req) },
     );
     await this.exec(`UPDATE students SET group_id = :g WHERE id = :s AND group_id IS NULL`, { g: r.group_id, s: r.student_id });
+    this.referrals.touch(this.who(req).centerId);
     await this.tellAdmins(req, `✅ ${r.first_name} ${r.last_name ?? ''} qabul qilindi`.trim(), `${r.group_name} guruhiga sinov darsidan keyin qabul qilindi.`);
     return this.shape(await this.one(this.rowSql(`gs.id = :id`), { id }));
   }
@@ -217,6 +232,7 @@ export class IntakeService extends SqlService implements OnModuleInit {
       { id, note, by: this.decider(req) },
     );
     await this.exec(`UPDATE students SET group_id = NULL WHERE id = :s AND group_id = :g`, { g: r.group_id, s: r.student_id });
+    this.referrals.touch(this.who(req).centerId);
     await this.tellAdmins(req, `❌ ${r.first_name} ${r.last_name ?? ''} rad etildi`.trim(), `${r.group_name}: ${note}. Boshqa guruhga yo‘naltiring.`);
     return this.shape(await this.one(this.rowSql(`gs.id = :id`), { id }));
   }
@@ -238,6 +254,7 @@ export class IntakeService extends SqlService implements OnModuleInit {
     const r = await this.relationFor(req, id);
     if (r.status !== 'pending') throw new BadRequestException('Faqat kutilayotgan sinov darsini bekor qilasiz');
     await this.exec(`DELETE FROM group_students WHERE id = :id AND is_trial = true`, { id });
+    this.referrals.touch(this.who(req).centerId);
     return { ok: true };
   }
 

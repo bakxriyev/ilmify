@@ -253,6 +253,8 @@ const TEACHER_WRITABLE = [
   'attendances', 'teacher-attendance', 'chat', 'notifications', 'homework', 'lms', 'coins', 'mock', 'api/user-devices',
   // Their own visit mark and phone notifications.
   'visits', 'push',
+  // Answering the bookings of their own time (checked in SupportBookingService).
+  'support-booking',
 ];
 /** The only areas where parents and students may write. */
 const LEARNER_WRITABLE = [
@@ -274,6 +276,8 @@ const LEARNER_WRITABLE = [
   'speaking',
   // Anonymous stars for their teachers (students only, checked in TeacherSurveyService).
   'teacher-survey',
+  // Booking a support teacher's time (students only, checked in SupportBookingService).
+  'support-booking',
 ];
 
 function area(path: string): string {

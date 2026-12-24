@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { FamilyService } from '../telegram-bot/family.service';
 import { BotRuntimeService } from '../telegram-bot/bot-runtime.service';
+import { AttendanceNoticeService, MarkChange } from './attendance-notice.service';
 import { InjectModel } from '@nestjs/sequelize';
 import { AttendanceModel } from './model/attendence.entity';
 import { GroupLessonModel } from '../group-lesson/entities/group-lesson.entity';
@@ -37,6 +38,7 @@ export class AttendanceService {
   
     @Optional() private readonly family?: FamilyService,
     @Optional() private readonly tgBot?: BotRuntimeService,
+    @Optional() private readonly notice?: AttendanceNoticeService,
   ) {}
 
   private normalizeDate(date: string) {
@@ -108,6 +110,7 @@ export class AttendanceService {
     }
 
     const result = [];
+    const changes: MarkChange[] = [];
 
     for (const item of dto.attendance) {
       const student = await this.studentRepo.findByPk(item.student_id);
@@ -123,7 +126,9 @@ export class AttendanceService {
         },
       });
 
+      const mark = { student_id: Number(item.student_id), is_present: !!item.is_present, reason: item.reason };
       if (existing) {
+        if (existing.is_present !== mark.is_present) changes.push({ ...mark, corrected: true });
         await existing.update({
           is_present: item.is_present,
           reason: item.reason,
@@ -142,11 +147,13 @@ export class AttendanceService {
       });
 
       result.push(attendance);
+      changes.push({ ...mark, corrected: false });
     }
 
     // Families in the parents' Telegram group hear about their children (never blocks the save).
     void this.family?.attendanceSaved(Number(dto.lesson_id));
     void this.tgBot?.classAttendance(Number(dto.lesson_id));
+    void this.notice?.marked(Number(dto.lesson_id), changes);
     return result;
   }
 

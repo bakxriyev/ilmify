@@ -1,5 +1,6 @@
-import { Body, Controller, HttpCode, Module, Post, Req } from '@nestjs/common';
+import { Body, Controller, Global, HttpCode, Module, Post, Req } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
+import { NoticeService } from './notice.service';
 import { PushService } from './push.service';
 
 @ApiTags('Push')
@@ -22,5 +23,7 @@ export class PushController {
   }
 }
 
-@Module({ controllers: [PushController], providers: [PushService] })
+/** Global: whatever happens in any module can tell the people it concerns. */
+@Global()
+@Module({ controllers: [PushController], providers: [PushService, NoticeService], exports: [PushService, NoticeService] })
 export class PushModule {}

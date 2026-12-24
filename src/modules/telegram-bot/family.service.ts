@@ -3,6 +3,7 @@ import { Cron } from '@nestjs/schedule';
 import { InjectConnection } from '@nestjs/sequelize';
 import { randomInt } from 'crypto';
 import { Sequelize } from 'sequelize-typescript';
+import { discounted, referralDiscounts } from '../../common/referral-discount';
 import { SqlService } from '../../common/sql-service';
 import { BotManagerService } from './bot-manager.service';
 import { parentPhoneSql } from '../../common/parent-phone';
@@ -424,7 +425,7 @@ export class FamilyService extends SqlService implements OnModuleInit {
     try {
       const rows = await this.q(
         `SELECT l.center_id, l.chat_id::text AS chat_id, s.id::int AS student_id, s.first_name, s.last_name,
-                g.id AS group_id, g.name AS group_name, COALESCE(g.monthly_price, 0)::float AS price,
+                g.id AS group_id, g.name AS group_name, COALESCE(gs.custom_price, g.monthly_price, 0)::float AS price,
                 COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.student_id = s.id AND p.group_id = g.id AND p.month = :m AND p.year = :y AND p.status IN ('paid', 'partial')), 0)::float AS paid
            FROM (SELECT DISTINCT center_id, chat_id, student_id FROM ${LINKED} x) l
            JOIN students s ON s.id = l.student_id
@@ -434,8 +435,11 @@ export class FamilyService extends SqlService implements OnModuleInit {
           ORDER BY l.chat_id, s.first_name, g.name`,
         { m: month, y: year, c: centerId || 0 },
       );
+      const referral = await referralDiscounts(this.db, { month, year });
       const byChat = new Map<string, { center: number; rows: any[] }>();
       for (const r of rows) {
+        r.pct = referral.get(`${r.student_id}-${month}-${year}`) || 0;
+        r.price = discounted(r.price, r.pct);
         const e = byChat.get(r.chat_id) || { center: Number(r.center_id), rows: [] };
         e.rows.push(r);
         byChat.set(r.chat_id, e);
@@ -447,7 +451,7 @@ export class FamilyService extends SqlService implements OnModuleInit {
         const lines = list.map((r) => {
           const left = Math.max(0, r.price - r.paid);
           due += left;
-          return `👤 <b>${esc(name(r))}</b> — ${esc(r.group_name)}\n   ${r.price ? money(r.price) : 'narx belgilanmagan'}${left === 0 && r.price ? ' · ✅ to‘langan' : r.paid ? ` · to‘langan ${money(r.paid)}, qoldi ${money(left)}` : ''}`;
+          return `👤 <b>${esc(name(r))}</b> — ${esc(r.group_name)}\n   ${r.price || r.pct ? money(r.price) : 'narx belgilanmagan'}${r.pct ? ` (referal skidkasi −${r.pct}%)` : ''}${left === 0 && (r.price || r.pct) ? ' · ✅ to‘langan' : r.paid ? ` · to‘langan ${money(r.paid)}, qoldi ${money(left)}` : ''}`;
         });
         const text =
           `🗓 <b>${MONTHS[month - 1]} oyi to‘lovi</b>\n\n${lines.join('\n\n')}\n\n` +

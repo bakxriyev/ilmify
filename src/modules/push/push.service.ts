@@ -72,6 +72,11 @@ export class PushService extends SqlService implements OnModuleInit, OnApplicati
     return { ok: true };
   }
 
+  /** A phone notification only, with nothing kept in the notices list (chat messages have their own unread badge). */
+  direct(items: { role: string; user_id: number; title: string; description: string; link: string }[]) {
+    this.queue(items);
+  }
+
   /** Fire and forget: a push that fails must never fail what created the notice. */
   private queue(list: any[]) {
     const items = list

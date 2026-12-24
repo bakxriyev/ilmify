@@ -13,6 +13,7 @@ import { QueryGroupStudentDto } from './dto';
 import { Op } from 'sequelize';
 import { ChatRoomModel, ChatRoomType } from '../chat/entities/chat-room.entity';
 import { scopedBranchId, scopedCenterId } from '../../common/tenant-context';
+import { ReferralService } from '../referrals/referral.service';
 
 @Injectable()
 export class GroupStudentService {
@@ -87,6 +88,7 @@ export class GroupStudentService {
     private readonly chatRoomModel: typeof ChatRoomModel,
 
     @InjectConnection() private readonly sequelize: Sequelize,
+    private readonly referrals: ReferralService,
   ) {}
 
   async create(createGroupStudentDto: CreateGroupStudentDto): Promise<GroupStudentModel> {
@@ -127,6 +129,7 @@ export class GroupStudentService {
       });
     }
 
+    this.referrals.touch(scopedCenterId());
     return result;
   }
 
@@ -390,7 +393,7 @@ export class GroupStudentService {
   }
 
   async findAllTrial() {
-    return this.groupStudentModel.findAll({
+    const rows = await this.groupStudentModel.findAll({
       where: { is_trial: true, left_date: null },
       include: [
         {
@@ -409,11 +412,14 @@ export class GroupStudentService {
       ],
       order: [['joined_date', 'DESC']],
     });
+    const by = await this.referrals.referrers(scopedCenterId() || 0, 'student_id', rows.map((r) => Number(r.student_id)));
+    return rows.map((r) => ({ ...(r.toJSON() as any), referrer: by.get(Number(r.student_id)) || null }));
   }
 
   async confirmTrial(id: number) {
     const relation = await this.findOne(id);
     await relation.update({ is_trial: false, left_date: null });
+    this.referrals.touch(scopedCenterId());
     return { message: 'Student to\'liq a\'zoga aylandi', data: await this.findOne(id) };
   }
 

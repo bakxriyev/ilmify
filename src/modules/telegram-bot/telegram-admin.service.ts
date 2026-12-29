@@ -89,6 +89,7 @@ export class TelegramAdminService extends SqlService {
 
     if (given !== undefined && given !== '' && given !== b.bot_token) {
       if (!/^\d{5,}:[\w-]{30,}$/.test(given)) throw new BadRequestException('Token formati notoʻgʻri. BotFather bergan tokenni toʻliq qoʻying.');
+      if (await this.one(`SELECT 1 AS x FROM hr_bots WHERE bot_token = :t`, { t: given })) throw new BadRequestException('Bu token HR botniki. Oʻquvchilar boti uchun alohida bot kerak.');
       try {
         await BotManagerService.call(given, 'getMe');
       } catch {

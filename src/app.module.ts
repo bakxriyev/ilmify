@@ -126,6 +126,7 @@ import { SpeakingModule } from './modules/speaking/speaking.module';
 import { TeacherSurveyModule } from './modules/teacher-survey/teacher-survey.module';
 import { ReferralModule } from './modules/referrals/referral.module';
 import { SupportBookingModule } from './modules/support-booking/support-booking.module';
+import { HrModule } from './modules/hr/hr.module';
 import { IntakeModule } from './modules/intake/intake.module';
 import { AutoCallModule } from './modules/auto-call/auto-call.module';
 /**
@@ -264,6 +265,7 @@ function runsCronJobs(): boolean {
     TeacherSurveyModule,
     ReferralModule,
     SupportBookingModule,
+    HrModule,
   ],
   controllers: [
   ],

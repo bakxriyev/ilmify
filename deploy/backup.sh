@@ -11,6 +11,8 @@ mkdir -p "$DIR"
 
 sudo -u postgres pg_dump -Fc ilmify > "$DIR/db_$STAMP.dump"
 tar -czf "$DIR/uploads_$STAMP.tar.gz" -C "$APP" uploads
+# Candidates' certificates and voices (HR bot): not public, so not in uploads/.
+if [ -d "$APP/private-files" ]; then tar -czf "$DIR/private_$STAMP.tar.gz" -C "$APP" private-files; fi
 
 find "$DIR" -type f -mtime +7 -delete
 echo "$(date) backup ok: $(du -sh "$DIR" | cut -f1) in $DIR"

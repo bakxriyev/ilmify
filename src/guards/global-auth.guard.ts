@@ -245,7 +245,7 @@ export class GlobalAuthGuard implements CanActivate {
 const ADMIN_AREAS = [
   'admin', 'sms', 'leads', 'lead-sources', 'courses', 'expenses', 'reports', 'dashboard', 'audit',
   'center-applications', 'printer', 'printer-agent', 'receipt', 'auto-notification', 'telegram-bot',
-  'telegram-settings', 'telegram', 'ai', 'tariffs', 'academy-settings', 'branches',
+  'telegram-settings', 'telegram', 'ai', 'tariffs', 'academy-settings', 'branches', 'hr',
 ];
 /** The only areas where teachers may write: attendance, their own check-in, teaching (homework,
  *  units, coins, mock scoring), chat and notifications. */

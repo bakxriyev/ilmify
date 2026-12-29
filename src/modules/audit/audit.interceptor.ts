@@ -23,7 +23,9 @@ export class AuditInterceptor implements NestInterceptor {
     }
     // The log keeps request bodies: a student's anonymous answers and what people type to the bot
     // (comments, new passwords) must not get there.
-    if (/^\/+(teacher-survey\/me|telegram-bot\/hook)(?![\w-])/i.test(originalUrl)) return next.handle();
+    if (/^\/+(teacher-survey\/me|telegram-bot\/hook|hr\/hook|hr\/candidates\/\d+\/(messages|read|status))(?![\w-])/i.test(originalUrl)) return next.handle();
+    // Notes about a job candidate stay in that section, which has its own history.
+    if (method === 'PATCH' && /^\/+hr\/candidates\//i.test(originalUrl)) return next.handle();
     // Payment endpoints logged manually in payment.service.ts with full details
     if (originalUrl.startsWith('/payments') && !originalUrl.includes('/payments/check-reminders') && !originalUrl.includes('/payments/absence-notification')) {
       return next.handle();
@@ -151,7 +153,7 @@ export class AuditInterceptor implements NestInterceptor {
             story: 'Hikoya', exercise: 'Mashq', unit: 'Unit', task: 'Topshiriq',
             vocabulary: "So'z", admin: 'Admin', parent: "Ota-ona",
             education_center: "O'quv markazi", tariff: 'Tarif',
-            sms: 'SMS', auto_notification: 'Avto-bildirishnoma',
+            sms: 'SMS', auto_notification: 'Avto-bildirishnoma', hr: 'Kandidat',
           };
           const dl = labels[entityType] || entityType;
           description = `${dl} o'chirildi${entityId ? ` (ID: ${entityId})` : ''}`;
@@ -179,7 +181,7 @@ export class AuditInterceptor implements NestInterceptor {
       'vocabulary-answer': 'vocabulary_answer', 'tasks-answer': 'tasks_answer',
       'exercise-results': 'exercise_result', 'education-centers': 'education_center',
       'center-applications': 'center_application', 'telegram-settings': 'telegram_settings',
-      'telegram-bot': 'telegram_bot', chat: 'chat', 'student-auth': 'student',
+      'telegram-bot': 'telegram_bot', hr: 'hr', chat: 'chat', 'student-auth': 'student',
       'user-devices': 'user_device', 'redo-incorrect-tasks': 'redo_incorrect_task',
     };
     return map[segment] || segment;
@@ -227,7 +229,7 @@ export class AuditInterceptor implements NestInterceptor {
       story: 'hikoya', exercise: 'mashq', unit: 'unit', task: 'topshiriq',
       vocabulary: "so'z", admin: 'admin', parent: "ota-ona",
       education_center: "o'quv markazi", tariff: 'tarif',
-      sms: 'SMS', auto_notification: 'avto-bildirishnoma',
+      sms: 'SMS', auto_notification: 'avto-bildirishnoma', hr: 'HR bot',
     };
     const label = labelMap[entityType] || entityType;
     const fieldsStr = changedFields.length > 0 ? ` (${changedFields.join(', ')})` : '';
@@ -237,7 +239,7 @@ export class AuditInterceptor implements NestInterceptor {
   private sanitizeBody(body: any): any {
     if (!body) return null;
     const sanitized = { ...body };
-    for (const field of ['password', 'token', 'access_token', 'refresh_token']) {
+    for (const field of ['password', 'token', 'access_token', 'refresh_token', 'bot_token']) {
       if (sanitized[field]) sanitized[field] = '***';
     }
     return sanitized;
